@@ -28,6 +28,7 @@ import {
   ShortcutConfig,
   resolveActionForEvent,
 } from '../../utils/shortcutManager';
+import { getApiUrl } from '../../utils/backendConfig';
 
 interface ExamEngineProps {
   studyData: UserStudyData;
@@ -124,6 +125,7 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
   const [largeFont, setLargeFont] = useState(false);
 
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const handleForceSubmitRef = useRef<() => void>(() => {});
 
   const handleToggleSpeak = (text: string) => {
     if (!('speechSynthesis' in window)) return;
@@ -157,7 +159,7 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
           setTimeLeftSeconds((prev) => {
             if (prev <= 1) {
               clearInterval(timerRef.current!);
-              handleForceSubmit();
+              handleForceSubmitRef.current();
               return 0;
             }
             return prev - 1;
@@ -248,6 +250,16 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
             },
           }));
         }
+      } else if ((action === 'option_a' || action === 'option_b') && currentQ.type === 'true_false') {
+        e.preventDefault();
+        setAnswers((prev) => ({
+          ...prev,
+          [currentQ.id]: {
+            questionId: currentQ.id,
+            type: 'true_false',
+            selectedBool: action === 'option_a',
+          },
+        }));
       }
     };
 
@@ -417,7 +429,7 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
 
       if (studentText.trim()) {
         try {
-          const res = await fetch('/api/grade-essay', {
+          const res = await fetch(getApiUrl('/api/grade-essay'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -486,6 +498,8 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
       wrongQuestionIds: updatedWrongs,
     });
   };
+
+  handleForceSubmitRef.current = handleForceSubmit;
 
   const currentQ = examQuestions[currentIdx];
   const answeredCount = Object.keys(answers).filter((qid) => {
@@ -1093,318 +1107,362 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
 
         {/* ================= 2. TAKING EXAM ================= */}
         {examStatus === 'taking' && currentQ && (
-          <div className="max-w-4xl mx-auto space-y-5">
-            {/* Session Status Bar */}
-            <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3 type-sm tabular-nums">
-                <span className="font-semibold text-[var(--ink-primary)]">
-                  Câu {currentIdx + 1} / {examQuestions.length}
-                </span>
-                <span className="text-[var(--border-strong)]" aria-hidden="true">·</span>
-                <span className="text-[var(--ink-muted)]">
-                  Đã trả lời {answeredCount}/{examQuestions.length}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 sm:gap-3">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-primary)] type-sm font-semibold tabular-nums">
-                  <Clock className="w-4 h-4 text-[var(--accent-primary)]" />
-                  <span>{formatTimer(timeLeftSeconds)}</span>
-                  {timeLimitMinutes === 0 && (
-                    <span className="text-[var(--ink-muted)] font-normal ml-1">Không giới hạn</span>
-                  )}
+          <div className="flex flex-col lg:flex-row gap-6 lg:items-start">
+            {/* Fixed Left Sidebar: Timer, Question List & Submit */}
+            <aside
+              aria-label="Bảng điều khiển bài thi"
+              className="w-full lg:w-72 xl:w-80 shrink-0 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6.5rem)] bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl shadow-[0_12px_32px_rgba(15,23,42,0.06)] flex flex-col overflow-hidden"
+            >
+              {/* Timer & Progress */}
+              <div className="p-4 sm:p-5 border-b border-[var(--border-hairline)] space-y-3 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="type-sm font-semibold text-[var(--ink-muted)]">
+                    Thời gian
+                  </span>
+                  <div
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg type-sm font-semibold tabular-nums ${
+                      timeLimitMinutes > 0 && timeLeftSeconds <= 60
+                        ? 'bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]'
+                        : 'bg-[var(--surface-subtle)] text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <Clock className="w-4 h-4 shrink-0 text-[var(--accent-primary)]" />
+                    <span>{formatTimer(timeLeftSeconds)}</span>
+                    {timeLimitMinutes === 0 && (
+                      <span className="text-[var(--ink-muted)] font-normal ml-1">Tự do</span>
+                    )}
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleToggleSpeak(
-                      isContentDuplicatedInTitle(currentQ.title, currentQ.content)
-                        ? stripQuestionNumberPrefix(currentQ.title)
-                        : `${stripQuestionNumberPrefix(currentQ.title)}. ${currentQ.content}`
-                    )
-                  }
-                  className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors duration-150 ease-out ${
-                    isSpeaking
-                      ? 'bg-[var(--semantic-warn-bg)] border-[var(--semantic-warn-border)] text-[var(--semantic-warn)]'
-                      : 'bg-[var(--surface-primary)] border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)]'
-                  }`}
-                  title={isSpeaking ? 'Dừng đọc giọng nói' : 'Đọc câu hỏi bằng giọng nói'}
-                  aria-label={isSpeaking ? 'Dừng đọc giọng nói' : 'Đọc câu hỏi bằng giọng nói'}
-                >
-                  {isSpeaking ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
+                <div className="flex items-center justify-between gap-2 type-sm tabular-nums">
+                  <span className="font-semibold text-[var(--ink-primary)]">
+                    Câu {currentIdx + 1} / {examQuestions.length}
+                  </span>
+                  <span className="text-[var(--ink-muted)]">
+                    Đã trả lời {answeredCount}/{examQuestions.length}
+                  </span>
+                </div>
+              </div>
 
-                <button
-                  type="button"
-                  onClick={() => setLargeFont((prev) => !prev)}
-                  className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors duration-150 ease-out ${
-                    largeFont
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)]'
-                      : 'bg-[var(--surface-primary)] border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)]'
-                  }`}
-                  title="Phóng to hoặc thu nhỏ cỡ chữ"
-                  aria-label="Phóng to hoặc thu nhỏ cỡ chữ"
-                >
-                  {largeFont ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
-                </button>
+              {/* Question List Palette */}
+              <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-3 flex-1">
+                <div className="type-sm font-semibold text-[var(--ink-primary)]">
+                  Danh sách câu hỏi
+                </div>
+                <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-1.5">
+                  {examQuestions.map((q, idx) => {
+                    const a = answers[q.id];
+                    const hasAnswer =
+                      a &&
+                      (a.selectedOption !== undefined ||
+                        a.selectedBool !== undefined ||
+                        a.essayText?.trim() ||
+                        (a.clozeAnswers && Object.keys(a.clozeAnswers).length > 0));
 
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => setCurrentIdx(idx)}
+                        aria-label={`Câu ${idx + 1}`}
+                        aria-current={currentIdx === idx ? 'step' : undefined}
+                        className={`h-9 rounded-lg type-sm font-semibold tabular-nums transition-colors duration-150 ease-out border ${
+                          currentIdx === idx
+                            ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
+                            : hasAnswer
+                            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {idx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Submit Action */}
+              <div className="p-4 sm:p-5 border-t border-[var(--border-hairline)] shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowSubmitWarning(true)}
-                  className="px-4 py-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white type-sm font-semibold transition-colors duration-150 ease-out whitespace-nowrap"
+                  className="w-full py-2.5 px-4 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white type-sm font-semibold transition-colors duration-150 ease-out whitespace-nowrap"
                 >
                   Nộp bài thi
                 </button>
               </div>
-            </div>
+            </aside>
 
-            {/* Compact Question Number Palette */}
-            <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl p-3.5 flex flex-wrap gap-1.5">
-              {examQuestions.map((q, idx) => {
-                const a = answers[q.id];
-                const hasAnswer =
-                  a &&
-                  (a.selectedOption !== undefined ||
-                    a.selectedBool !== undefined ||
-                    a.essayText?.trim() ||
-                    (a.clozeAnswers && Object.keys(a.clozeAnswers).length > 0));
+            {/* Right Pane: Only Active Question */}
+            <div className="flex-1 min-w-0">
+              <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl p-6 sm:p-9 space-y-6">
+                <div className="flex items-start justify-between gap-4 pb-5 border-b border-[var(--border-hairline)]">
+                  <div className="space-y-1.5 min-w-0">
+                    <h2
+                      className={`font-display font-bold text-[var(--ink-primary)] whitespace-pre-line leading-snug ${
+                        largeFont ? 'text-[1.4rem]' : 'type-heading'
+                      }`}
+                    >
+                      {stripQuestionNumberPrefix(currentQ.title)}
+                    </h2>
+                    <p className="type-sm text-[var(--ink-muted)]">
+                      Câu {currentIdx + 1}/{examQuestions.length} · {QUESTION_TYPE_LABELS[currentQ.type]}
+                      {currentQ.lawReference ? ` · ${currentQ.lawReference}` : ''}
+                    </p>
+                  </div>
 
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => setCurrentIdx(idx)}
-                    aria-label={`Câu ${idx + 1}`}
-                    aria-current={currentIdx === idx ? 'step' : undefined}
-                    className={`w-9 h-9 rounded-lg type-sm font-semibold tabular-nums transition-colors duration-150 ease-out border ${
-                      currentIdx === idx
-                        ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
-                        : hasAnswer
-                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                        : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleToggleSpeak(
+                          isContentDuplicatedInTitle(currentQ.title, currentQ.content)
+                            ? stripQuestionNumberPrefix(currentQ.title)
+                            : `${stripQuestionNumberPrefix(currentQ.title)}. ${currentQ.content}`
+                        )
+                      }
+                      className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors duration-150 ease-out ${
+                        isSpeaking
+                          ? 'bg-[var(--semantic-warn-bg)] border-[var(--semantic-warn-border)] text-[var(--semantic-warn)]'
+                          : 'bg-[var(--surface-primary)] border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)]'
+                      }`}
+                      title={isSpeaking ? 'Dừng đọc giọng nói' : 'Đọc câu hỏi bằng giọng nói'}
+                      aria-label={isSpeaking ? 'Dừng đọc giọng nói' : 'Đọc câu hỏi bằng giọng nói'}
+                    >
+                      {isSpeaking ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setLargeFont((prev) => !prev)}
+                      className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors duration-150 ease-out ${
+                        largeFont
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)]'
+                          : 'bg-[var(--surface-primary)] border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)]'
+                      }`}
+                      title="Phóng to hoặc thu nhỏ cỡ chữ"
+                      aria-label="Phóng to hoặc thu nhỏ cỡ chữ"
+                    >
+                      {largeFont ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { ...answers };
+                        delete next[currentQ.id];
+                        setAnswers(next);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg text-[var(--ink-muted)] hover:text-[var(--semantic-danger)] hover:bg-[var(--semantic-danger-bg)] type-sm font-medium transition-colors duration-150 ease-out shrink-0"
+                      title="Xóa câu trả lời hiện tại"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Làm lại</span>
+                    </button>
+                  </div>
+                </div>
+
+                {currentQ.content && !isContentDuplicatedInTitle(currentQ.title, currentQ.content) && (
+                  <p
+                    className={`text-[var(--ink-secondary)] max-w-[65ch] ${
+                      largeFont ? 'text-[1.0625rem] leading-relaxed' : 'type-body'
                     }`}
                   >
-                    {idx + 1}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Active Question Sheet */}
-            <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl p-6 sm:p-9 space-y-6">
-              <div className="flex items-start justify-between gap-4 pb-5 border-b border-[var(--border-hairline)]">
-                <div className="space-y-1.5 min-w-0">
-                  <h2
-                    className={`font-display font-bold text-[var(--ink-primary)] whitespace-pre-line leading-snug ${
-                      largeFont ? 'text-[1.4rem]' : 'type-heading'
-                    }`}
-                  >
-                    {stripQuestionNumberPrefix(currentQ.title)}
-                  </h2>
-                  <p className="type-sm text-[var(--ink-muted)]">
-                    {QUESTION_TYPE_LABELS[currentQ.type]}
-                    {currentQ.lawReference ? ` · ${currentQ.lawReference}` : ''}
+                    {currentQ.content}
                   </p>
-                </div>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = { ...answers };
-                    delete next[currentQ.id];
-                    setAnswers(next);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--semantic-danger)] hover:bg-[var(--semantic-danger-bg)] type-sm font-medium transition-colors duration-150 ease-out shrink-0"
-                  title="Xóa câu trả lời hiện tại"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Làm lại</span>
-                </button>
-              </div>
+                {/* CLOZE */}
+                {currentQ.type === 'cloze' && (
+                  <div className="type-body text-[var(--ink-primary)] leading-loose">
+                    {currentQ.clozeTemplate?.split(/(\{\{\d+\}\})/g).map((part, index) => {
+                      const match = part.match(/\{\{(\d+)\}\}/);
+                      if (match) {
+                        const blankId = parseInt(match[1], 10);
+                        const currentVal = answers[currentQ.id]?.clozeAnswers?.[blankId] || '';
 
-              {currentQ.content && !isContentDuplicatedInTitle(currentQ.title, currentQ.content) && (
-                <p
-                  className={`text-[var(--ink-secondary)] max-w-[65ch] ${
-                    largeFont ? 'text-[1.0625rem] leading-relaxed' : 'type-body'
-                  }`}
-                >
-                  {currentQ.content}
-                </p>
-              )}
+                        return (
+                          <input
+                            key={index}
+                            type="text"
+                            value={currentVal}
+                            onChange={(e) => {
+                              const prev = answers[currentQ.id]?.clozeAnswers || {};
+                              setAnswers({
+                                ...answers,
+                                [currentQ.id]: {
+                                  questionId: currentQ.id,
+                                  type: 'cloze',
+                                  clozeAnswers: { ...prev, [blankId]: e.target.value },
+                                },
+                              });
+                            }}
+                            placeholder={`Ô ${blankId}`}
+                            className="type-body mx-1.5 my-1 px-3 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] focus:bg-[var(--surface-primary)] focus:border-[var(--accent-primary)] min-w-[130px] transition-colors duration-150 ease-out"
+                          />
+                        );
+                      }
+                      return <span key={index}>{part}</span>;
+                    })}
+                  </div>
+                )}
 
-              {/* CLOZE */}
-              {currentQ.type === 'cloze' && (
-                <div className="type-body text-[var(--ink-primary)] leading-loose">
-                  {currentQ.clozeTemplate?.split(/(\{\{\d+\}\})/g).map((part, index) => {
-                    const match = part.match(/\{\{(\d+)\}\}/);
-                    if (match) {
-                      const blankId = parseInt(match[1], 10);
-                      const currentVal = answers[currentQ.id]?.clozeAnswers?.[blankId] || '';
-
+                {/* MCQ */}
+                {currentQ.type === 'multiple_choice' && (
+                  <div className="space-y-2.5">
+                    {currentQ.options?.map((opt, idx) => {
+                      const isSelected = answers[currentQ.id]?.selectedOption === idx;
                       return (
-                        <input
-                          key={index}
-                          type="text"
-                          value={currentVal}
-                          onChange={(e) => {
-                            const prev = answers[currentQ.id]?.clozeAnswers || {};
-                            setAnswers({
-                              ...answers,
-                              [currentQ.id]: {
-                                questionId: currentQ.id,
-                                type: 'cloze',
-                                clozeAnswers: { ...prev, [blankId]: e.target.value },
-                              },
-                            });
-                          }}
-                          placeholder={`Ô ${blankId}`}
-                          className="type-body mx-1.5 my-1 px-3 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] focus:bg-[var(--surface-primary)] focus:border-[var(--accent-primary)] min-w-[130px] transition-colors duration-150 ease-out"
-                        />
+                        <label
+                          key={idx}
+                          className={`flex items-start gap-3.5 p-4 rounded-xl border cursor-pointer transition-colors duration-150 ease-out ${
+                            isSelected
+                              ? 'bg-[var(--accent-soft)] border-[var(--accent-primary)] text-[var(--ink-primary)] font-medium'
+                              : 'border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)]/60 text-[var(--ink-secondary)]'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name={`exam-mcq-${currentQ.id}`}
+                            checked={isSelected}
+                            onChange={() => {
+                              setAnswers({
+                                ...answers,
+                                [currentQ.id]: {
+                                  questionId: currentQ.id,
+                                  type: 'multiple_choice',
+                                  selectedOption: idx,
+                                  selectedOptionText: opt,
+                                },
+                              });
+                            }}
+                            className="mt-1 w-4 h-4 text-[var(--accent-primary)] focus:ring-[var(--accent-primary)] shrink-0"
+                          />
+                          <span className={largeFont ? 'text-[1.0625rem] leading-relaxed' : 'type-body'}>
+                            {opt}
+                          </span>
+                        </label>
                       );
-                    }
-                    return <span key={index}>{part}</span>;
-                  })}
-                </div>
-              )}
+                    })}
+                  </div>
+                )}
 
-              {/* MCQ */}
-              {currentQ.type === 'multiple_choice' && (
-                <div className="space-y-2.5">
-                  {currentQ.options?.map((opt, idx) => {
-                    const isSelected = answers[currentQ.id]?.selectedOption === idx;
-                    return (
-                      <label
-                        key={idx}
-                        className={`flex items-start gap-3.5 p-4 rounded-xl border cursor-pointer transition-colors duration-150 ease-out ${
-                          isSelected
-                            ? 'bg-[var(--accent-soft)] border-[var(--accent-primary)] text-[var(--ink-primary)] font-medium'
-                            : 'border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)]/60 text-[var(--ink-secondary)]'
+                {/* TRUE / FALSE */}
+                {currentQ.type === 'true_false' && (
+                  <div
+                    role="radiogroup"
+                    aria-label="Chọn nhận định Đúng hoặc Sai"
+                    className="grid grid-cols-2 p-1 rounded-xl bg-[var(--surface-subtle)] border border-[var(--border-hairline)] max-w-md"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={answers[currentQ.id]?.selectedBool === true}
+                      onClick={() => {
+                        setAnswers({
+                          ...answers,
+                          [currentQ.id]: {
+                            questionId: currentQ.id,
+                            type: 'true_false',
+                            selectedBool: true,
+                          },
+                        });
+                      }}
+                      className={`py-2.5 rounded-lg type-body font-semibold flex items-center justify-center gap-2 transition-colors duration-150 ease-out ${
+                        answers[currentQ.id]?.selectedBool === true
+                          ? 'bg-[var(--surface-primary)] text-[var(--accent-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-md border type-sm font-semibold flex items-center justify-center shrink-0 transition-colors duration-150 ${
+                          answers[currentQ.id]?.selectedBool === true
+                            ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
+                            : 'bg-[var(--surface-primary)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
                         }`}
                       >
-                        <input
-                          type="radio"
-                          name={`exam-mcq-${currentQ.id}`}
-                          checked={isSelected}
-                          onChange={() => {
-                            setAnswers({
-                              ...answers,
-                              [currentQ.id]: {
-                                questionId: currentQ.id,
-                                type: 'multiple_choice',
-                                selectedOption: idx,
-                                selectedOptionText: opt,
-                              },
-                            });
-                          }}
-                          className="mt-1 w-4 h-4 text-[var(--accent-primary)] focus:ring-[var(--accent-primary)] shrink-0"
-                        />
-                        <span className={largeFont ? 'text-[1.0625rem] leading-relaxed' : 'type-body'}>
-                          {opt}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
+                        A
+                      </span>
+                      <span>Đúng</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={answers[currentQ.id]?.selectedBool === false}
+                      onClick={() => {
+                        setAnswers({
+                          ...answers,
+                          [currentQ.id]: {
+                            questionId: currentQ.id,
+                            type: 'true_false',
+                            selectedBool: false,
+                          },
+                        });
+                      }}
+                      className={`py-2.5 rounded-lg type-body font-semibold flex items-center justify-center gap-2 transition-colors duration-150 ease-out ${
+                        answers[currentQ.id]?.selectedBool === false
+                          ? 'bg-[var(--surface-primary)] text-[var(--accent-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-md border type-sm font-semibold flex items-center justify-center shrink-0 transition-colors duration-150 ${
+                          answers[currentQ.id]?.selectedBool === false
+                            ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
+                            : 'bg-[var(--surface-primary)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
+                        }`}
+                      >
+                        B
+                      </span>
+                      <span>Sai</span>
+                    </button>
+                  </div>
+                )}
 
-              {/* TRUE / FALSE */}
-              {currentQ.type === 'true_false' && (
-                <div
-                  role="radiogroup"
-                  aria-label="Chọn nhận định Đúng hoặc Sai"
-                  className="grid grid-cols-2 p-1 rounded-xl bg-[var(--surface-subtle)] border border-[var(--border-hairline)] max-w-md"
-                >
+                {/* ESSAY */}
+                {currentQ.type === 'essay' && (
+                  <div>
+                    <textarea
+                      rows={8}
+                      value={answers[currentQ.id]?.essayText || ''}
+                      onChange={(e) => {
+                        setAnswers({
+                          ...answers,
+                          [currentQ.id]: {
+                            questionId: currentQ.id,
+                            type: 'essay',
+                            essayText: e.target.value,
+                          },
+                        });
+                      }}
+                      placeholder="Nhập bài phân tích tự luận và viện dẫn căn cứ pháp lý của bạn..."
+                      className="w-full bg-[var(--surface-subtle)] border border-[var(--border-hairline)] rounded-xl p-4 type-body text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-primary)] focus:border-[var(--accent-primary)] transition-colors duration-150 ease-out"
+                    />
+                  </div>
+                )}
+
+                {/* Navigation Footer */}
+                <div className="flex items-center justify-between pt-5 border-t border-[var(--border-hairline)]">
                   <button
                     type="button"
-                    role="radio"
-                    aria-checked={answers[currentQ.id]?.selectedBool === true}
-                    onClick={() => {
-                      setAnswers({
-                        ...answers,
-                        [currentQ.id]: {
-                          questionId: currentQ.id,
-                          type: 'true_false',
-                          selectedBool: true,
-                        },
-                      });
-                    }}
-                    className={`py-2.5 rounded-lg type-body font-semibold transition-colors duration-150 ease-out ${
-                      answers[currentQ.id]?.selectedBool === true
-                        ? 'bg-[var(--surface-primary)] text-[var(--accent-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                    }`}
+                    onClick={() => setCurrentIdx((prev) => Math.max(0, prev - 1))}
+                    disabled={currentIdx === 0}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] type-sm font-semibold text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
                   >
-                    Đúng
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Câu trước</span>
                   </button>
+
                   <button
                     type="button"
-                    role="radio"
-                    aria-checked={answers[currentQ.id]?.selectedBool === false}
-                    onClick={() => {
-                      setAnswers({
-                        ...answers,
-                        [currentQ.id]: {
-                          questionId: currentQ.id,
-                          type: 'true_false',
-                          selectedBool: false,
-                        },
-                      });
-                    }}
-                    className={`py-2.5 rounded-lg type-body font-semibold transition-colors duration-150 ease-out ${
-                      answers[currentQ.id]?.selectedBool === false
-                        ? 'bg-[var(--surface-primary)] text-[var(--accent-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                    }`}
+                    onClick={() => setCurrentIdx((prev) => Math.min(examQuestions.length - 1, prev + 1))}
+                    disabled={currentIdx === examQuestions.length - 1}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] type-sm font-semibold text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
                   >
-                    Sai
+                    <span>Câu sau</span>
+                    <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
-              )}
-
-              {/* ESSAY */}
-              {currentQ.type === 'essay' && (
-                <div>
-                  <textarea
-                    rows={8}
-                    value={answers[currentQ.id]?.essayText || ''}
-                    onChange={(e) => {
-                      setAnswers({
-                        ...answers,
-                        [currentQ.id]: {
-                          questionId: currentQ.id,
-                          type: 'essay',
-                          essayText: e.target.value,
-                        },
-                      });
-                    }}
-                    placeholder="Nhập bài phân tích tự luận và viện dẫn căn cứ pháp lý của bạn..."
-                    className="w-full bg-[var(--surface-subtle)] border border-[var(--border-hairline)] rounded-xl p-4 type-body text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-primary)] focus:border-[var(--accent-primary)] transition-colors duration-150 ease-out"
-                  />
-                </div>
-              )}
-
-              {/* Navigation Footer */}
-              <div className="flex items-center justify-between pt-5 border-t border-[var(--border-hairline)]">
-                <button
-                  type="button"
-                  onClick={() => setCurrentIdx((prev) => Math.max(0, prev - 1))}
-                  disabled={currentIdx === 0}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] type-sm font-semibold text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                  <span>Câu trước</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setCurrentIdx((prev) => Math.min(examQuestions.length - 1, prev + 1))}
-                  disabled={currentIdx === examQuestions.length - 1}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] type-sm font-semibold text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
-                >
-                  <span>Câu sau</span>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
               </div>
             </div>
           </div>
@@ -1470,7 +1528,7 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
 
         {/* ================= 4. EXAM RESULT ================= */}
         {examStatus === 'result' && (
-          <div className="max-w-4xl mx-auto space-y-6">
+          <div className="max-w-5xl mx-auto space-y-6">
             <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <h1 className="type-page-title text-[var(--ink-primary)] tabular-nums">
@@ -1490,13 +1548,21 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
               </button>
             </div>
 
-            {/* Hairline-divided Solution Review */}
+            {/* Hairline-divided Solution Review: User Answer beside Explanation */}
             <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl divide-y divide-[var(--border-hairline)]">
               {examQuestions.map((q, idx) => {
                 const ans = answers[q.id];
                 const isCorrect = Boolean(ans?.isCorrect || (ans?.score !== undefined && ans.score >= 6.5));
+                const correctMcqText =
+                  q.type === 'multiple_choice' && q.correctOptionIndex !== undefined
+                    ? q.options?.[q.correctOptionIndex]
+                    : undefined;
+                const userMcqText =
+                  ans?.selectedOptionText ??
+                  (ans?.selectedOption !== undefined ? q.options?.[ans.selectedOption] : undefined);
+
                 return (
-                  <div key={q.id} className="p-6 space-y-3">
+                  <div key={q.id} className="p-6 space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
                       <h3 className="type-body font-semibold text-[var(--ink-primary)] font-body whitespace-pre-line">
                         Câu {idx + 1}. {stripQuestionNumberPrefix(q.title)}
@@ -1528,22 +1594,146 @@ export const ExamEngine: React.FC<ExamEngineProps> = ({
                       <p className="type-body text-[var(--ink-secondary)] max-w-[65ch]">{q.content}</p>
                     )}
 
-                    {ans?.geminiReview && (
-                      <div className="pt-3 border-t border-[var(--border-hairline)]/70 space-y-1.5 max-w-[65ch]">
-                        <p className="type-sm font-semibold text-[var(--accent-primary)] tabular-nums">
-                          Đánh giá tự luận: {ans.geminiReview.score} / 10 điểm
-                        </p>
-                        <p className="type-body text-[var(--ink-secondary)]">
-                          {ans.geminiReview.feedback}
-                        </p>
-                      </div>
-                    )}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-[var(--border-hairline)]/70">
+                      {/* Left: User's Submitted Answer */}
+                      <div className="space-y-2.5">
+                        <div className="type-sm font-semibold text-[var(--accent-primary)]">
+                          Câu trả lời của bạn
+                        </div>
 
-                    <div className="pt-3 border-t border-[var(--border-hairline)]/70 space-y-1.5 max-w-[65ch]">
-                      <p className="type-sm font-semibold text-[var(--semantic-success)]">
-                        Căn cứ pháp lý: {q.legalGround}
-                      </p>
-                      <p className="type-body text-[var(--ink-secondary)]">{q.explanation}</p>
+                        {q.type === 'multiple_choice' && (
+                          <div className="space-y-1.5">
+                            <p
+                              className={`type-body font-medium ${
+                                !userMcqText
+                                  ? 'text-[var(--ink-muted)] italic'
+                                  : isCorrect
+                                  ? 'text-[var(--semantic-success)]'
+                                  : 'text-[var(--semantic-danger)]'
+                              }`}
+                            >
+                              {userMcqText || '(Chưa chọn đáp án)'}
+                            </p>
+                            {!isCorrect && correctMcqText && (
+                              <p className="type-sm text-[var(--semantic-success)]">
+                                <span className="font-semibold">Đáp án đúng: </span>
+                                {correctMcqText}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {q.type === 'true_false' && (
+                          <div className="space-y-1.5">
+                            <p
+                              className={`type-body font-medium ${
+                                ans?.selectedBool === undefined
+                                  ? 'text-[var(--ink-muted)] italic'
+                                  : isCorrect
+                                  ? 'text-[var(--semantic-success)]'
+                                  : 'text-[var(--semantic-danger)]'
+                              }`}
+                            >
+                              {ans?.selectedBool === undefined
+                                ? '(Chưa chọn đáp án)'
+                                : ans.selectedBool
+                                ? 'Đúng'
+                                : 'Sai'}
+                            </p>
+                            {!isCorrect && q.correctBool !== undefined && (
+                              <p className="type-sm text-[var(--semantic-success)]">
+                                <span className="font-semibold">Đáp án đúng: </span>
+                                {q.correctBool ? 'Đúng' : 'Sai'}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {q.type === 'cloze' && (
+                          <div className="space-y-2">
+                            {(q.clozeBlanks || []).map((b) => {
+                              const rawVal = ans?.clozeAnswers?.[b.id]?.trim() || '';
+                              const validList = [b.answer, ...(b.acceptableAnswers || [])].map((v) =>
+                                v.trim().toLowerCase()
+                              );
+                              const blankCorrect = rawVal !== '' && validList.includes(rawVal.toLowerCase());
+                              return (
+                                <div key={b.id} className="type-sm space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    {blankCorrect ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--semantic-success)] shrink-0" />
+                                    ) : (
+                                      <XCircle className="w-3.5 h-3.5 text-[var(--semantic-danger)] shrink-0" />
+                                    )}
+                                    <span className="font-medium text-[var(--ink-primary)]">Ô {b.id}:</span>
+                                    <span
+                                      className={
+                                        rawVal
+                                          ? blankCorrect
+                                            ? 'text-[var(--semantic-success)] font-medium'
+                                            : 'text-[var(--semantic-danger)] font-medium'
+                                          : 'text-[var(--ink-muted)] italic'
+                                      }
+                                    >
+                                      {rawVal || '(trống)'}
+                                    </span>
+                                  </div>
+                                  {!blankCorrect && (
+                                    <div className="pl-5 text-[var(--semantic-success)]">
+                                      Đáp án đúng: {b.answer}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {q.type === 'essay' && (
+                          <div className="space-y-2.5">
+                            <p
+                              className={`type-body whitespace-pre-line ${
+                                ans?.essayText?.trim()
+                                  ? 'text-[var(--ink-primary)]'
+                                  : 'text-[var(--ink-muted)] italic'
+                              }`}
+                            >
+                              {ans?.essayText?.trim() || '(Chưa làm bài tự luận)'}
+                            </p>
+                            {ans?.geminiReview && (
+                              <div className="pt-2.5 border-t border-[var(--border-hairline)]/60 space-y-1">
+                                <p className="type-sm font-semibold text-[var(--accent-primary)] tabular-nums">
+                                  Đánh giá tự luận: {ans.geminiReview.score} / 10 điểm
+                                </p>
+                                <p className="type-sm text-[var(--ink-secondary)]">
+                                  {ans.geminiReview.feedback}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Explanation & Legal Ground */}
+                      <div className="space-y-2 md:pl-6 md:border-l md:border-[var(--border-hairline)]/70">
+                        <div className="type-sm font-semibold text-[var(--semantic-success)]">
+                          Lời giải thích và căn cứ
+                        </div>
+                        {q.type === 'essay' && q.modelAnswer && (
+                          <div className="space-y-1">
+                            <span className="type-sm font-semibold text-[var(--ink-primary)]">
+                              Đáp án gợi ý:
+                            </span>
+                            <p className="type-sm text-[var(--ink-secondary)] whitespace-pre-line">
+                              {q.modelAnswer}
+                            </p>
+                          </div>
+                        )}
+                        <p className="type-sm font-semibold text-[var(--ink-primary)]">
+                          Căn cứ pháp lý: <span className="font-normal text-[var(--ink-secondary)]">{q.legalGround}</span>
+                        </p>
+                        <p className="type-body text-[var(--ink-secondary)]">{q.explanation}</p>
+                      </div>
                     </div>
                   </div>
                 );

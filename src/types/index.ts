@@ -83,6 +83,7 @@ export interface Player {
   isReady: boolean;
   progress: number; // e.g. 5 out of 10
   totalQuestions: number;
+  disconnected?: boolean;
   submitted: boolean;
   submittedAt?: number;
   totalScore: number;

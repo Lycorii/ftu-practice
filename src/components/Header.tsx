@@ -23,8 +23,8 @@ import {
 interface HeaderProps {
   activeTab: 'study' | 'exam' | 'multiplayer' | 'review';
   setActiveTab: (tab: 'study' | 'exam' | 'multiplayer' | 'review') => void;
-  reviewSubTab: 'duration' | 'cases' | 'flashcards' | 'progress';
-  setReviewSubTab: (subTab: 'duration' | 'cases' | 'flashcards' | 'progress') => void;
+  reviewSubTab: 'duration' | 'cases' | 'flashcards' | 'studybook' | 'progress';
+  setReviewSubTab: (subTab: 'duration' | 'cases' | 'flashcards' | 'studybook' | 'progress') => void;
   studyData: UserStudyData;
   onUpdateProfile: (name: string, avatar: string) => void;
   activeSubject: SubjectId;
@@ -136,7 +136,7 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, [showProfileModal]);
 
-  const handleOpenReviewSub = (sub: 'duration' | 'cases' | 'flashcards' | 'progress') => {
+  const handleOpenReviewSub = (sub: 'duration' | 'cases' | 'flashcards' | 'studybook' | 'progress') => {
     setReviewSubTab(sub);
     setActiveTab('review');
     setShowReviewDropdown(false);
@@ -155,7 +155,7 @@ export const Header: React.FC<HeaderProps> = ({
     setShowProfileModal(false);
   };
 
-  const reviewItems: { id: 'cases' | 'duration' | 'flashcards' | 'progress'; label: string }[] = [
+  const reviewItems: { id: 'cases' | 'duration' | 'flashcards' | 'studybook' | 'progress'; label: string }[] = [
     {
       id: 'cases',
       label:
@@ -180,7 +180,11 @@ export const Header: React.FC<HeaderProps> = ({
     },
     {
       id: 'flashcards',
-      label: 'Flashcard thuật ngữ',
+      label: activeSubject === 'gdtmqt' ? 'Flashcard vấn đáp và thuật ngữ' : 'Flashcard thuật ngữ',
+    },
+    {
+      id: 'studybook',
+      label: 'Đề vấn đáp',
     },
     {
       id: 'progress',
@@ -199,9 +203,9 @@ export const Header: React.FC<HeaderProps> = ({
       >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* Desktop & Mobile Primary Row */}
-        <div className="flex items-center justify-between gap-6 h-14 sm:h-16">
+        <div className="flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] gap-4 md:gap-6 h-14 sm:h-16">
           {/* Zone 1: Brand Wordmark + Course Switcher */}
-          <div className="relative shrink-0" ref={logoDropdownRef}>
+          <div className="relative shrink-0 justify-self-start" ref={logoDropdownRef}>
             <button
               type="button"
               onClick={() => setShowSubjectMenu((prev) => !prev)}
@@ -260,8 +264,8 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {/* Zone 2: Desktop Single-Line Navigation Links */}
-          <nav aria-label="Điều hướng chính" className="hidden md:flex items-center gap-7 h-full">
+          {/* Zone 2: Desktop Single-Line Navigation Links (Strictly Centered) */}
+          <nav aria-label="Điều hướng chính" className="hidden md:flex items-center justify-self-center gap-7 h-full">
             <button
               type="button"
               onClick={() => setActiveTab('study')}
@@ -271,7 +275,12 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'text-[var(--ink-muted)] font-medium hover:text-[var(--ink-primary)]'
               }`}
             >
-              <span>Học bài</span>
+              <span className="inline-grid">
+                <span className="col-start-1 row-start-1">Học bài</span>
+                <span aria-hidden="true" className="col-start-1 row-start-1 font-semibold invisible">
+                  Học bài
+                </span>
+              </span>
               {activeTab === 'study' && (
                 <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
               )}
@@ -286,7 +295,12 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'text-[var(--ink-muted)] font-medium hover:text-[var(--ink-primary)]'
               }`}
             >
-              <span>Luyện thi</span>
+              <span className="inline-grid">
+                <span className="col-start-1 row-start-1">Luyện thi</span>
+                <span aria-hidden="true" className="col-start-1 row-start-1 font-semibold invisible">
+                  Luyện thi
+                </span>
+              </span>
               {activeTab === 'exam' && (
                 <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
               )}
@@ -301,7 +315,12 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'text-[var(--ink-muted)] font-medium hover:text-[var(--ink-primary)]'
               }`}
             >
-              <span>Học cùng</span>
+              <span className="inline-grid">
+                <span className="col-start-1 row-start-1">Học cùng</span>
+                <span aria-hidden="true" className="col-start-1 row-start-1 font-semibold invisible">
+                  Học cùng
+                </span>
+              </span>
               {activeTab === 'multiplayer' && (
                 <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
               )}
@@ -318,7 +337,12 @@ export const Header: React.FC<HeaderProps> = ({
                     : 'text-[var(--ink-muted)] font-medium hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <span>Ôn tập</span>
+                <span className="inline-grid">
+                  <span className="col-start-1 row-start-1">Ôn tập</span>
+                  <span aria-hidden="true" className="col-start-1 row-start-1 font-semibold invisible">
+                    Ôn tập
+                  </span>
+                </span>
                 <ChevronDown
                   className={`w-4 h-4 transition-transform duration-200 ease-out ${
                     showReviewDropdown ? 'rotate-180' : ''
@@ -355,7 +379,7 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
 
           {/* Zone 3: Workspace Utilities & User Profile */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center justify-self-end gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setShortcutsOpen(true)}
@@ -396,10 +420,10 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Mobile Compact Navigation Row */}
+        {/* Mobile Compact Navigation Row (Centered) */}
         <nav
           aria-label="Điều hướng di động"
-          className="flex md:hidden items-center justify-between border-t border-[var(--border-hairline)]/70 h-11 overflow-x-auto"
+          className="grid md:hidden grid-cols-4 border-t border-[var(--border-hairline)]/70 h-11"
         >
           {(
             [
@@ -415,7 +439,7 @@ export const Header: React.FC<HeaderProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`relative h-full px-3 flex items-center type-sm whitespace-nowrap shrink-0 transition-colors duration-150 ease-out ${
+                className={`relative h-full px-2 flex items-center justify-center type-sm whitespace-nowrap shrink-0 transition-colors duration-150 ease-out ${
                   isActive
                     ? 'text-[var(--accent-primary)] font-semibold'
                     : 'text-[var(--ink-muted)] font-medium'
@@ -423,7 +447,7 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <span>{item.label}</span>
                 {isActive && (
-                  <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
+                  <span className="absolute inset-x-3 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
                 )}
               </button>
             );

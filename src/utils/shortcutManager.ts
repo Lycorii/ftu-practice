@@ -136,8 +136,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: 'option_a',
-    label: 'Chọn đáp án A',
-    description: 'Chọn phương án đầu tiên của câu trắc nghiệm',
+    label: 'Chọn đáp án A / Đúng',
+    description: 'Chọn phương án đầu tiên của câu trắc nghiệm hoặc Đúng ở câu Đúng / Sai',
     category: 'study_actions',
     defaultCombo: 'A',
     supportedPages: ['study', 'exam'],
@@ -145,8 +145,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: 'option_b',
-    label: 'Chọn đáp án B',
-    description: 'Chọn phương án thứ hai của câu trắc nghiệm',
+    label: 'Chọn đáp án B / Sai',
+    description: 'Chọn phương án thứ hai của câu trắc nghiệm hoặc Sai ở câu Đúng / Sai',
     category: 'study_actions',
     defaultCombo: 'B',
     supportedPages: ['study', 'exam'],
