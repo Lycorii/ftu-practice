@@ -12,17 +12,27 @@ import {
   Cell,
   CartesianGrid,
 } from 'recharts';
-import { ChapterMeta, Question } from '../../types';
+import { ChapterId, ChapterMeta } from '../../types';
 import { UserStudyData } from '../../utils/storage';
+
+export type TrackableSource = 'question' | 'oral' | 'flashcard';
+
+export interface TrackableItem {
+  id: string;
+  chapterId: ChapterId;
+  source: TrackableSource;
+}
 
 interface LearningHeatmapProps {
   chapters: ChapterMeta[];
-  questions: Question[];
+  items: TrackableItem[];
   studyData: UserStudyData;
+  hasOralItems?: boolean;
 }
 
 type TimeRangeDays = 14 | 30;
 type HeatmapMetric = 'activity' | 'completion';
+type SourceFilter = 'all' | TrackableSource;
 
 interface DayBucket {
   index: number;
@@ -182,11 +192,11 @@ const CustomHeatmapTooltip: React.FC<CustomHeatmapTooltipProps> = ({ active, pay
       <div className="mt-2.5 pt-2.5 border-t border-slate-700/80 space-y-1 tabular-nums">
         <div className="flex items-center justify-between gap-4">
           <span className="text-slate-300">Luyện tập trong ngày</span>
-          <span className="font-semibold text-white">{item.dailyActivityCount} câu</span>
+          <span className="font-semibold text-white">{item.dailyActivityCount} mục</span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-slate-300">Trả lời đúng</span>
-          <span className="font-semibold text-emerald-300">{item.dailyCorrectCount} câu</span>
+          <span className="text-slate-300">Đã nắm vững</span>
+          <span className="font-semibold text-emerald-300">{item.dailyCorrectCount} mục</span>
         </div>
         <div className="flex items-center justify-between gap-4">
           <span className="text-slate-300">Hoàn thành lũy kế</span>
@@ -221,13 +231,13 @@ const CustomBarTooltip: React.FC<CustomBarTooltipProps> = ({ active, payload }) 
         <div className="flex items-center justify-between gap-4">
           <span className="text-slate-300">Đã nắm vững</span>
           <span className="font-semibold text-white">
-            {item.completed} / {item.total} câu
+            {item.completed} / {item.total} mục
           </span>
         </div>
         <div className="flex items-center justify-between gap-4">
           <span className="text-slate-300">Độ chính xác</span>
           <span className="font-semibold text-sky-300">
-            {item.attempted > 0 ? `${item.accuracy}% (${item.attempted} câu)` : 'Chưa làm'}
+            {item.attempted > 0 ? `${item.accuracy}% (${item.attempted} mục)` : 'Chưa luyện'}
           </span>
         </div>
       </div>
@@ -237,12 +247,25 @@ const CustomBarTooltip: React.FC<CustomBarTooltipProps> = ({ active, payload }) 
 
 export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
   chapters,
-  questions,
+  items,
   studyData,
+  hasOralItems = false,
 }) => {
   const [rangeDays, setRangeDays] = useState<TimeRangeDays>(14);
   const [metricMode, setMetricMode] = useState<HeatmapMetric>('activity');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [hoveredCell, setHoveredCell] = useState<HeatmapCellDatum | null>(null);
+
+  useEffect(() => {
+    if (!hasOralItems && sourceFilter === 'oral') {
+      setSourceFilter('all');
+    }
+  }, [hasOralItems, sourceFilter]);
+
+  const filteredItems = useMemo(() => {
+    if (sourceFilter === 'all') return items;
+    return items.filter((it) => it.source === sourceFilter);
+  }, [items, sourceFilter]);
 
   const heatmapWrapperRef = useRef<HTMLDivElement | null>(null);
   const [plotContainerWidth, setPlotContainerWidth] = useState<number>(640);
@@ -286,12 +309,12 @@ export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
     peakDayCount,
     averageCompletionRate,
   } = useMemo(() => {
-    const questionsByChapter = new Map<string, Question[]>();
+    const itemsByChapter = new Map<string, TrackableItem[]>();
     for (const ch of chapters) {
-      questionsByChapter.set(ch.id, []);
+      itemsByChapter.set(ch.id, []);
     }
-    for (const q of questions) {
-      const list = questionsByChapter.get(q.chapterId);
+    for (const q of filteredItems) {
+      const list = itemsByChapter.get(q.chapterId);
       if (list) {
         list.push(q);
       }
@@ -300,7 +323,7 @@ export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
     const dailyActivityMap = new Map<string, { total: number; correct: number }>();
     const dailyTotalsByDay = new Map<string, number>();
 
-    for (const q of questions) {
+    for (const q of filteredItems) {
       const completed = studyData.completedQuestions[q.id];
       const saved = studyData.questionStates?.[q.id];
       const activityTs = completed?.lastAttemptAt ?? saved?.updatedAt;
@@ -347,7 +370,7 @@ export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
     let completionRateSum = 0;
 
     chapters.forEach((chap, chapterIndex) => {
-      const chapQuestions = questionsByChapter.get(chap.id) || [];
+      const chapQuestions = itemsByChapter.get(chap.id) || [];
       const totalInChap = chapQuestions.length;
 
       let completedInChap = 0;
@@ -442,7 +465,7 @@ export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
       peakDayCount: bestDayCount,
       averageCompletionRate: avgRate,
     };
-  }, [chapters, questions, studyData, days, metricMode]);
+  }, [chapters, filteredItems, studyData, days, metricMode]);
 
   const rowHeight = 40;
   const chartMargin = { top: 8, right: 12, bottom: 24, left: 6 };
@@ -470,11 +493,40 @@ export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
             Biểu đồ nhiệt học tập theo ngày và chương
           </h2>
           <p className="type-sm text-[var(--ink-muted)]">
-            Theo dõi tần suất luyện tập hằng ngày và tỷ lệ hoàn thành câu hỏi đúng theo từng chương.
+            Tổng hợp hoạt động luyện tập từ câu hỏi, {hasOralItems ? 'sách vấn đáp, ' : ''}flashcard và tỷ lệ hoàn thành theo từng chương.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {/* Source Filter Switch */}
+          <div
+            role="group"
+            aria-label="Lọc nguồn dữ liệu tiến độ"
+            className="inline-flex items-center p-1 bg-[var(--surface-subtle)] rounded-xl border border-[var(--border-hairline)]"
+          >
+            {(
+              [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'question', label: 'Câu hỏi' },
+                ...(hasOralItems ? [{ id: 'oral' as const, label: 'Sách & Vấn đáp' }] : []),
+                { id: 'flashcard', label: 'Flashcard' },
+              ] as Array<{ id: SourceFilter; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSourceFilter(opt.id)}
+                className={`px-3 py-1.5 rounded-lg type-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 ease-out ${
+                  sourceFilter === opt.id
+                    ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           {/* Metric Segmented Switch */}
           <div
             role="group"
@@ -548,7 +600,7 @@ export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
         <div>
           <div className="type-sm text-[var(--ink-muted)]">Lượt luyện tập gần đây</div>
           <div className="type-heading text-[var(--accent-primary)] mt-0.5 tabular-nums">
-            {totalWindowActivity} câu
+            {totalWindowActivity} mục
           </div>
         </div>
         <div>
@@ -651,7 +703,7 @@ export const LearningHeatmap: React.FC<LearningHeatmapProps> = ({
 
           {totalWindowActivity === 0 && (
             <p className="type-sm text-[var(--ink-muted)]">
-              Chưa có lượt luyện tập nào trong {rangeDays} ngày qua. Hãy làm bài tại mục Học bài hoặc Luyện thi để hệ thống ghi nhận hoạt động.
+              Chưa có lượt luyện tập nào trong {rangeDays} ngày qua. Hãy làm bài tại mục Học bài, Luyện thi, Đề vấn đáp hoặc Flashcard để hệ thống ghi nhận hoạt động.
             </p>
           )}
         </div>

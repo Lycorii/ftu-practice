@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useRef, useCallback } from 'react';
 import {
   Search,
   RotateCw,
@@ -6,21 +6,40 @@ import {
   ChevronRight,
   Bookmark,
   BookmarkCheck,
+  CheckCircle2,
+  RotateCcw,
 } from 'lucide-react';
 import { DURATION_TABLE, DISPUTE_CASES, FLASHCARDS, CHAPTERS, QUESTIONS } from '../../data/ipLawData';
 import { IMK_SUMMARY_TABLE, IMK_CASES, IMK_FLASHCARDS, IMK_CHAPTERS, IMK_QUESTIONS } from '../../data/imkData';
 import { TMA301_SUMMARY_TABLE, TMA301_CASES, TMA301_FLASHCARDS, TMA301_CHAPTERS, TMA301_QUESTIONS } from '../../data/tma301Data';
 import { GDTMQT_SUMMARY_TABLE, GDTMQT_CASES, GDTMQT_FLASHCARDS, GDTMQT_CHAPTERS, GDTMQT_QUESTIONS } from '../../data/gdtmqtData';
 import { SubjectId } from '../../types';
-import { UserStudyData } from '../../utils/storage';
-import { LearningHeatmap } from './LearningHeatmap';
+import {
+  UserStudyData,
+  StudyProgressSource,
+  recordStudyItemProgress,
+  getInitialStudyData,
+  saveStudyData,
+} from '../../utils/storage';
+import { LearningHeatmap, TrackableItem } from './LearningHeatmap';
+import { StudyBook3D } from './StudyBook3D';
+import { OralFlashcardDeck } from '../ModuleStudy/OralFlashcardDeck';
+import { GDTMQT_ORAL_QA, getOralQAChapterId } from '../../data/gdtmqtOralQA';
+import {
+  getLastVisitedTermFlashcard,
+  saveLastVisitedTermFlashcard,
+  LastVisitedTermFlashcard,
+} from '../../utils/lastVisited';
+import { ScrubProgressBar } from '../ScrubProgressBar';
+import { FloatingResumeButton } from '../FloatingResumeButton';
 
 interface ReviewCenterProps {
   studyData: UserStudyData;
   onUpdateStudyData: (newData: UserStudyData) => void;
-  subTab: 'duration' | 'cases' | 'flashcards' | 'progress';
-  setSubTab: (subTab: 'duration' | 'cases' | 'flashcards' | 'progress') => void;
+  subTab: 'duration' | 'cases' | 'flashcards' | 'studybook' | 'progress';
+  setSubTab: (subTab: 'duration' | 'cases' | 'flashcards' | 'studybook' | 'progress') => void;
   activeSubject?: SubjectId;
+  isModalOpen?: boolean;
 }
 
 export const ReviewCenter: React.FC<ReviewCenterProps> = ({
@@ -29,6 +48,7 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
   subTab,
   setSubTab,
   activeSubject = 'shtt',
+  isModalOpen = false,
 }) => {
   const currentDurationTable =
     activeSubject === 'gdtmqt'
@@ -80,6 +100,45 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
   const [currentCardIdx, setCurrentCardIdx] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [flashcardFilter, setFlashcardFilter] = useState<'all' | 'bookmarked'>('all');
+  const [gdtmqtFlashcardSource, setGdtmqtFlashcardSource] = useState<'oral' | 'terms'>('oral');
+  const [resumeTermTarget, setResumeTermTarget] = useState<LastVisitedTermFlashcard | null>(() => {
+    const saved = getLastVisitedTermFlashcard(activeSubject);
+    if (!saved) return null;
+    const idx = currentFlashcards.findIndex((f) => f.id === saved.cardId);
+    if (idx <= 0) return null;
+    return { ...saved, index: idx, label: `Thẻ ${idx + 1}` };
+  });
+  const hasInteractedTermRef = React.useRef(false);
+
+  const studyDataRef = useRef(studyData);
+  studyDataRef.current = studyData;
+
+  const handleToggleBookmark = (id: string) => {
+    const nextB = studyData.bookmarks.includes(id)
+      ? studyData.bookmarks.filter((b) => b !== id)
+      : [...studyData.bookmarks, id];
+    onUpdateStudyData({ ...studyData, bookmarks: nextB });
+  };
+
+  const handleRecordItemProgress = useCallback(
+    (itemId: string, status: 'auto' | 'mastered' | 'review', source: StudyProgressSource) => {
+      // If user reviews the GDTMQT 3D Study Book while another subject is selected, persist into GDTMQT data too
+      if (source === 'book' && activeSubject !== 'gdtmqt') {
+        const gdtmqtData = getInitialStudyData('gdtmqt');
+        const nextGdtmqt = recordStudyItemProgress(gdtmqtData, itemId, status, 'book');
+        if (nextGdtmqt !== gdtmqtData) {
+          saveStudyData(nextGdtmqt, 'gdtmqt');
+        }
+        return;
+      }
+      const latest = studyDataRef.current;
+      const next = recordStudyItemProgress(latest, itemId, status, source);
+      if (next !== latest) {
+        onUpdateStudyData(next);
+      }
+    },
+    [activeSubject, onUpdateStudyData]
+  );
 
   const durationCategories = ['all', ...Array.from(new Set(currentDurationTable.map((d) => d.category)))];
 
@@ -88,6 +147,20 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
     setSelectedDurationCategory('all');
     setCurrentCardIdx(0);
     setIsFlipped(false);
+    setFlashcardFilter('all');
+    hasInteractedTermRef.current = false;
+
+    const saved = getLastVisitedTermFlashcard(activeSubject);
+    if (saved) {
+      const idx = currentFlashcards.findIndex((f) => f.id === saved.cardId);
+      if (idx > 0) {
+        setResumeTermTarget({ ...saved, index: idx, label: `Thẻ ${idx + 1}` });
+      } else {
+        setResumeTermTarget(null);
+      }
+    } else {
+      setResumeTermTarget(null);
+    }
   }, [activeSubject]);
 
   const filteredDurations = currentDurationTable.filter((d) => {
@@ -120,111 +193,187 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
 
   const activeFlashcard = filteredFlashcards[currentCardIdx] || filteredFlashcards[0];
 
-  const chapterStats = currentChapters.map((chap) => {
-    const chapQuestions = currentQuestions.filter((q) => q.chapterId === chap.id);
-    const completedInChap = chapQuestions.filter((q) => studyData.completedQuestions[q.id]?.isCorrect);
-    const attemptedInChap = chapQuestions.filter((q) => studyData.completedQuestions[q.id]);
-    const accuracy =
-      attemptedInChap.length > 0
-        ? Math.round((completedInChap.length / attemptedInChap.length) * 100)
-        : 0;
+  const isViewingTermFlashcards =
+    subTab === 'flashcards' && !(activeSubject === 'gdtmqt' && gdtmqtFlashcardSource === 'oral');
 
-    return {
-      chapter: chap,
-      total: chapQuestions.length,
-      completed: completedInChap.length,
-      attempted: attemptedInChap.length,
-      accuracy,
+  // Persist last visited term flashcard
+  React.useEffect(() => {
+    if (!isViewingTermFlashcards || !activeFlashcard) return;
+    const fullIdx = currentFlashcards.findIndex((f) => f.id === activeFlashcard.id);
+    if (fullIdx < 0) return;
+
+    if (resumeTermTarget) {
+      if (activeFlashcard.id === resumeTermTarget.cardId || fullIdx >= resumeTermTarget.index) {
+        setResumeTermTarget(null);
+        hasInteractedTermRef.current = true;
+        saveLastVisitedTermFlashcard(activeSubject, {
+          cardId: activeFlashcard.id,
+          index: fullIdx,
+          label: `Thẻ ${fullIdx + 1}`,
+          updatedAt: Date.now(),
+        });
+      }
+      return;
+    }
+
+    if (hasInteractedTermRef.current || fullIdx > 0) {
+      saveLastVisitedTermFlashcard(activeSubject, {
+        cardId: activeFlashcard.id,
+        index: fullIdx,
+        label: `Thẻ ${fullIdx + 1}`,
+        updatedAt: Date.now(),
+      });
+    }
+  }, [
+    isViewingTermFlashcards,
+    activeFlashcard,
+    currentFlashcards,
+    activeSubject,
+    resumeTermTarget,
+  ]);
+
+  const handleResumeTermFlashcard = () => {
+    if (!resumeTermTarget) return;
+    hasInteractedTermRef.current = true;
+    const targetId = resumeTermTarget.cardId;
+    setResumeTermTarget(null);
+    setFlashcardFilter('all');
+    setIsFlipped(false);
+    const idx = currentFlashcards.findIndex((f) => f.id === targetId);
+    setCurrentCardIdx(idx >= 0 ? idx : Math.min(resumeTermTarget.index, currentFlashcards.length - 1));
+  };
+
+  const hasOralItems = activeSubject === 'gdtmqt';
+  const currentOralItems = useMemo(
+    () => (hasOralItems ? GDTMQT_ORAL_QA : []),
+    [hasOralItems]
+  );
+
+  // Unified trackable items: Question Bank + Book / Oral Flashcards + Term Flashcards
+  const allTrackableItems = useMemo<TrackableItem[]>(() => {
+    const list: TrackableItem[] = currentQuestions.map((q) => ({
+      id: q.id,
+      chapterId: q.chapterId,
+      source: 'question',
+    }));
+    for (const oral of currentOralItems) {
+      list.push({
+        id: oral.id,
+        chapterId: getOralQAChapterId(oral),
+        source: 'oral',
+      });
+    }
+    for (const fc of currentFlashcards) {
+      list.push({
+        id: fc.id,
+        chapterId: fc.chapterId,
+        source: 'flashcard',
+      });
+    }
+    return list;
+  }, [currentQuestions, currentOralItems, currentFlashcards]);
+
+  const progressSummary = useMemo(() => {
+    const computeBucket = (itemsList: TrackableItem[]) => {
+      let attempted = 0;
+      let mastered = 0;
+      let needsReview = 0;
+      for (const it of itemsList) {
+        const rec = studyData.completedQuestions[it.id];
+        if (rec) {
+          attempted += 1;
+          if (rec.isCorrect) mastered += 1;
+          else needsReview += 1;
+        }
+      }
+      return {
+        total: itemsList.length,
+        attempted,
+        mastered,
+        needsReview,
+        completionRate: itemsList.length > 0 ? Math.round((mastered / itemsList.length) * 100) : 0,
+        accuracy: attempted > 0 ? Math.round((mastered / attempted) * 100) : 0,
+      };
     };
-  });
 
-  const totalAttempted = Object.keys(studyData.completedQuestions).length;
-  const totalCorrect = Object.values(studyData.completedQuestions).filter((v) => v.isCorrect).length;
-  const overallAccuracy =
-    totalAttempted > 0 ? Math.round((totalCorrect / totalAttempted) * 100) : 0;
+    const questionItems = allTrackableItems.filter((it) => it.source === 'question');
+    const oralItems = allTrackableItems.filter((it) => it.source === 'oral');
+    const flashcardItems = allTrackableItems.filter((it) => it.source === 'flashcard');
 
-  const subjectTitle =
-    activeSubject === 'gdtmqt'
-      ? 'Ôn tập và tra cứu GDTMQT'
-      : activeSubject === 'tma301'
-      ? 'Ôn tập và tra cứu TMA301'
-      : activeSubject === 'imk'
-      ? 'Ôn tập và tra cứu IMK'
-      : 'Ôn tập và tra cứu SHTT';
+    const overall = computeBucket(allTrackableItems);
+    const questions = computeBucket(questionItems);
+    const oral = computeBucket(oralItems);
+    const flashcards = computeBucket(flashcardItems);
 
-  const subjectSubtitle =
-    activeSubject === 'gdtmqt'
-      ? 'Tra cứu Incoterms 2020, tình huống tranh chấp ngoại thương, flashcard thuật ngữ và tiến độ học tập.'
-      : activeSubject === 'tma301'
-      ? 'Tra cứu công thức thuế quan, án lệ WTO, flashcard thuật ngữ và theo dõi tiến độ học tập.'
-      : activeSubject === 'imk'
-      ? 'Tra cứu ma trận chiến lược, tình huống thực tiễn, flashcard thuật ngữ và tiến độ học tập.'
-      : 'Tra cứu thời hạn bảo hộ, án lệ tranh chấp, flashcard pháp lý và theo dõi tiến độ học tập.';
+    const quizWrongSet = new Set(studyData.wrongQuestionIds);
+    let totalNeedReview = 0;
+    for (const it of allTrackableItems) {
+      const rec = studyData.completedQuestions[it.id];
+      if (it.source === 'question') {
+        if (quizWrongSet.has(it.id) || (rec && !rec.isCorrect)) {
+          totalNeedReview += 1;
+        }
+      } else if (rec && !rec.isCorrect) {
+        totalNeedReview += 1;
+      }
+    }
 
-  const tabs: { id: 'cases' | 'duration' | 'flashcards' | 'progress'; label: string }[] = [
-    {
-      id: 'cases',
-      label:
-        activeSubject === 'gdtmqt'
-          ? 'Tình huống tranh chấp'
-          : activeSubject === 'tma301'
-          ? 'Án lệ WTO'
-          : activeSubject === 'imk'
-          ? 'Case study IMK'
-          : 'Án lệ tranh chấp',
-    },
-    {
-      id: 'duration',
-      label:
-        activeSubject === 'gdtmqt'
-          ? 'Bảng Incoterms'
-          : activeSubject === 'tma301'
-          ? 'Bảng công thức'
-          : activeSubject === 'imk'
-          ? 'Bảng tra cứu'
-          : 'Thời hạn bảo hộ',
-    },
-    { id: 'flashcards', label: 'Flashcard' },
-    { id: 'progress', label: 'Tiến độ' },
-  ];
+    return { overall, questions, oral, flashcards, totalNeedReview };
+  }, [allTrackableItems, studyData.completedQuestions, studyData.wrongQuestionIds]);
+
+  const chapterStats = useMemo(
+    () =>
+      currentChapters.map((chap) => {
+        const chapAll = allTrackableItems.filter((it) => it.chapterId === chap.id);
+        const chapQuiz = chapAll.filter((it) => it.source === 'question');
+        const chapOral = chapAll.filter((it) => it.source === 'oral');
+        const chapFlash = chapAll.filter((it) => it.source === 'flashcard');
+
+        const completedInChap = chapAll.filter((it) => studyData.completedQuestions[it.id]?.isCorrect);
+        const attemptedInChap = chapAll.filter((it) => studyData.completedQuestions[it.id]);
+        const accuracy =
+          attemptedInChap.length > 0
+            ? Math.round((completedInChap.length / attemptedInChap.length) * 100)
+            : 0;
+        const completionRate =
+          chapAll.length > 0 ? Math.round((completedInChap.length / chapAll.length) * 100) : 0;
+
+        return {
+          chapter: chap,
+          total: chapAll.length,
+          completed: completedInChap.length,
+          attempted: attemptedInChap.length,
+          accuracy,
+          completionRate,
+          quizTotal: chapQuiz.length,
+          quizCompleted: chapQuiz.filter((it) => studyData.completedQuestions[it.id]?.isCorrect).length,
+          oralTotal: chapOral.length,
+          oralCompleted: chapOral.filter((it) => studyData.completedQuestions[it.id]?.isCorrect).length,
+          flashTotal: chapFlash.length,
+          flashCompleted: chapFlash.filter((it) => studyData.completedQuestions[it.id]?.isCorrect).length,
+        };
+      }),
+    [currentChapters, allTrackableItems, studyData.completedQuestions]
+  );
+
+  const activeTermProgressRecord = activeFlashcard
+    ? studyData.completedQuestions[activeFlashcard.id]
+    : undefined;
+
+  const handleToggleTermFlip = () => {
+    if (!activeFlashcard) return;
+    setIsFlipped((prev) => {
+      const next = !prev;
+      if (next) {
+        handleRecordItemProgress(activeFlashcard.id, 'auto', 'flashcard');
+      }
+      return next;
+    });
+  };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <div className="min-h-[calc(100vh-4rem)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] overflow-x-clip">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
-        {/* Direct Workspace Header */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
-          <div className="space-y-1.5 max-w-[65ch]">
-            <h1 className="type-page-title text-[var(--ink-primary)]">{subjectTitle}</h1>
-            <p className="type-body text-[var(--ink-muted)]">{subjectSubtitle}</p>
-          </div>
-
-          {/* Connected Segmented Tab Control */}
-          <div
-            role="tablist"
-            aria-label="Công cụ ôn tập"
-            className="inline-flex items-center p-1 bg-[var(--surface-subtle)] rounded-xl border border-[var(--border-hairline)] overflow-x-auto max-w-full self-start lg:self-auto"
-          >
-            {tabs.map((tab) => {
-              const isActive = subTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => setSubTab(tab.id)}
-                  className={`px-3.5 py-2 rounded-lg type-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 ease-out ${
-                    isActive
-                      ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* ================= 1. REFERENCE / DURATION TABLE ================= */}
         {subTab === 'duration' && (
@@ -439,14 +588,65 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
 
         {/* ================= 3. FLASHCARDS ================= */}
         {subTab === 'flashcards' && (
-          <div className="max-w-2xl mx-auto space-y-6">
-            {/* Segmented Filter */}
-            <div className="flex justify-center">
-              <div
-                role="tablist"
-                aria-label="Bộ lọc flashcard"
-                className="inline-flex items-center p-1 bg-[var(--surface-subtle)] rounded-xl border border-[var(--border-hairline)]"
-              >
+          <div className="space-y-6">
+            {activeSubject === 'gdtmqt' && (
+              <div className="flex justify-center">
+                <div
+                  role="tablist"
+                  aria-label="Chọn bộ thẻ GDTMQT"
+                  className="inline-flex items-center p-1 bg-[var(--surface-subtle)] rounded-xl border border-[var(--border-hairline)]"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={gdtmqtFlashcardSource === 'oral'}
+                    onClick={() => setGdtmqtFlashcardSource('oral')}
+                    className={`px-4 py-2 rounded-lg type-sm font-semibold whitespace-nowrap shrink-0 tabular-nums transition-colors duration-150 ease-out ${
+                      gdtmqtFlashcardSource === 'oral'
+                        ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    Câu hỏi vấn đáp ({GDTMQT_ORAL_QA.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={gdtmqtFlashcardSource === 'terms'}
+                    onClick={() => setGdtmqtFlashcardSource('terms')}
+                    className={`px-4 py-2 rounded-lg type-sm font-semibold whitespace-nowrap shrink-0 tabular-nums transition-colors duration-150 ease-out ${
+                      gdtmqtFlashcardSource === 'terms'
+                        ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    Thuật ngữ ({currentFlashcards.length})
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeSubject === 'gdtmqt' && gdtmqtFlashcardSource === 'oral' ? (
+              <OralFlashcardDeck
+                items={GDTMQT_ORAL_QA}
+                isActive={subTab === 'flashcards' && gdtmqtFlashcardSource === 'oral' && !isModalOpen}
+                bookmarks={studyData.bookmarks}
+                onToggleBookmark={handleToggleBookmark}
+                onOpenStudyBook={() => setSubTab('studybook')}
+                completedQuestions={studyData.completedQuestions}
+                onRecordProgress={(itemId, status) =>
+                  handleRecordItemProgress(itemId, status, 'flashcard')
+                }
+              />
+            ) : (
+            <div className="max-w-2xl mx-auto space-y-6">
+              {/* Segmented Filter */}
+              <div className="flex justify-center">
+                <div
+                  role="tablist"
+                  aria-label="Bộ lọc flashcard"
+                  className="inline-flex items-center p-1 bg-[var(--surface-subtle)] rounded-xl border border-[var(--border-hairline)]"
+                >
                 <button
                   type="button"
                   role="tab"
@@ -503,14 +703,33 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
             ) : (
               activeFlashcard && (
                 <div className="space-y-4">
+                  {/* Interactive Progress & Scrub Bar for Term Flashcards */}
+                  <ScrubProgressBar
+                    current={currentCardIdx}
+                    total={filteredFlashcards.length}
+                    onScrub={(idx) => {
+                      hasInteractedTermRef.current = true;
+                      setIsFlipped(false);
+                      setCurrentCardIdx(idx);
+                    }}
+                    leftLabel={`Thẻ ${currentCardIdx + 1} / ${filteredFlashcards.length}`}
+                    rightLabel={activeFlashcard.term}
+                    getPreviewLabel={(idx) =>
+                      filteredFlashcards[idx]
+                        ? `Thẻ ${idx + 1} · ${filteredFlashcards[idx].term}`
+                        : `Thẻ ${idx + 1}`
+                    }
+                    ariaLabel="Thanh tiến độ và tua nhanh thẻ thuật ngữ"
+                  />
+
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => setIsFlipped((prev) => !prev)}
+                    onClick={handleToggleTermFlip}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setIsFlipped((prev) => !prev);
+                        handleToggleTermFlip();
                       }
                     }}
                     className="w-full min-h-[320px] bg-[var(--surface-primary)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] rounded-2xl p-6 sm:p-9 flex flex-col justify-between cursor-pointer transition-colors duration-150 ease-out select-none"
@@ -566,10 +785,11 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
                   </div>
 
                   {/* Card Navigation */}
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <button
                       type="button"
                       onClick={() => {
+                        hasInteractedTermRef.current = true;
                         setIsFlipped(false);
                         setCurrentCardIdx((prev) => Math.max(0, prev - 1));
                       }}
@@ -580,33 +800,66 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
                       <span>Thẻ trước</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextB = studyData.bookmarks.includes(activeFlashcard.id)
-                          ? studyData.bookmarks.filter((b) => b !== activeFlashcard.id)
-                          : [...studyData.bookmarks, activeFlashcard.id];
-                        onUpdateStudyData({ ...studyData, bookmarks: nextB });
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border type-sm font-semibold transition-colors duration-150 ease-out ${
-                        studyData.bookmarks.includes(activeFlashcard.id)
-                          ? 'bg-[var(--semantic-warn-bg)] text-[var(--semantic-warn)] border-[var(--semantic-warn-border)]'
-                          : 'border-[var(--border-hairline)] bg-[var(--surface-primary)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]'
-                      }`}
-                    >
-                      {studyData.bookmarks.includes(activeFlashcard.id) ? (
-                        <BookmarkCheck className="w-4 h-4" />
-                      ) : (
-                        <Bookmark className="w-4 h-4" />
-                      )}
-                      <span>
-                        {studyData.bookmarks.includes(activeFlashcard.id) ? 'Đã lưu' : 'Lưu thẻ'}
-                      </span>
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRecordItemProgress(activeFlashcard.id, 'mastered', 'flashcard')
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border type-sm font-semibold transition-colors duration-150 ease-out ${
+                          activeTermProgressRecord?.isCorrect
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-[var(--border-hairline)] bg-[var(--surface-primary)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Đã thuộc</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRecordItemProgress(activeFlashcard.id, 'review', 'flashcard')
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border type-sm font-semibold transition-colors duration-150 ease-out ${
+                          activeTermProgressRecord && !activeTermProgressRecord.isCorrect
+                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                            : 'border-[var(--border-hairline)] bg-[var(--surface-primary)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]'
+                        }`}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Cần ôn lại</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextB = studyData.bookmarks.includes(activeFlashcard.id)
+                            ? studyData.bookmarks.filter((b) => b !== activeFlashcard.id)
+                            : [...studyData.bookmarks, activeFlashcard.id];
+                          onUpdateStudyData({ ...studyData, bookmarks: nextB });
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border type-sm font-semibold transition-colors duration-150 ease-out ${
+                          studyData.bookmarks.includes(activeFlashcard.id)
+                            ? 'bg-[var(--semantic-warn-bg)] text-[var(--semantic-warn)] border-[var(--semantic-warn-border)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--surface-primary)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]'
+                        }`}
+                      >
+                        {studyData.bookmarks.includes(activeFlashcard.id) ? (
+                          <BookmarkCheck className="w-4 h-4" />
+                        ) : (
+                          <Bookmark className="w-4 h-4" />
+                        )}
+                        <span className="hidden sm:inline">
+                          {studyData.bookmarks.includes(activeFlashcard.id) ? 'Đã lưu' : 'Lưu thẻ'}
+                        </span>
+                      </button>
+                    </div>
 
                     <button
                       type="button"
                       onClick={() => {
+                        hasInteractedTermRef.current = true;
                         setIsFlipped(false);
                         setCurrentCardIdx((prev) =>
                           Math.min(filteredFlashcards.length - 1, prev + 1)
@@ -622,7 +875,34 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
                 </div>
               )
             )}
+            {isViewingTermFlashcards && !isModalOpen && (
+              <FloatingResumeButton
+                mode={resumeTermTarget ? 'resume' : 'hidden'}
+                resumeLabel={resumeTermTarget ? `Tiếp tục ${resumeTermTarget.label}` : undefined}
+                onResume={handleResumeTermFlashcard}
+                onDismissResume={() => {
+                  setResumeTermTarget(null);
+                  hasInteractedTermRef.current = true;
+                }}
+              />
+            )}
+            </div>
+            )}
           </div>
+        )}
+
+        {/* ================= 3B. 3D STUDY BOOK ================= */}
+        {subTab === 'studybook' && (
+          <StudyBook3D
+            items={GDTMQT_ORAL_QA}
+            isActive={subTab === 'studybook' && !isModalOpen}
+            bookmarks={studyData.bookmarks}
+            onToggleBookmark={handleToggleBookmark}
+            completedQuestions={studyData.completedQuestions}
+            onRecordProgress={(itemId, status) =>
+              handleRecordItemProgress(itemId, status, 'book')
+            }
+          />
         )}
 
         {/* ================= 4. LEARNING PROGRESS ================= */}
@@ -631,40 +911,143 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
             {/* Single-elevation Summary Bar */}
             <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
               <div className="p-6 space-y-1">
-                <div className="type-sm font-medium text-[var(--ink-muted)]">Số câu đã luyện tập</div>
+                <div className="type-sm font-medium text-[var(--ink-muted)]">Số mục đã luyện tập</div>
                 <div className="type-page-title text-[var(--ink-primary)] tabular-nums">
-                  {totalAttempted}
+                  {progressSummary.overall.attempted}
                 </div>
                 <p className="type-sm text-[var(--ink-muted)] tabular-nums">
-                  Trên tổng số {currentQuestions.length} câu hỏi
+                  Trên tổng số {progressSummary.overall.total} mục (câu hỏi{hasOralItems ? ', đề vấn đáp' : ''} và flashcard)
                 </p>
               </div>
 
               <div className="p-6 space-y-1">
-                <div className="type-sm font-medium text-[var(--ink-muted)]">Tỷ lệ chính xác</div>
+                <div className="type-sm font-medium text-[var(--ink-muted)]">Tỷ lệ nắm vững</div>
                 <div className="type-page-title text-[var(--accent-primary)] tabular-nums">
-                  {overallAccuracy}%
+                  {progressSummary.overall.accuracy}%
                 </div>
                 <p className="type-sm text-[var(--ink-muted)] tabular-nums">
-                  {totalCorrect} câu trả lời đúng
+                  {progressSummary.overall.mastered} mục đã trả lời đúng hoặc đã thuộc
                 </p>
               </div>
 
               <div className="p-6 space-y-1">
-                <div className="type-sm font-medium text-[var(--ink-muted)]">Câu cần ôn lại</div>
+                <div className="type-sm font-medium text-[var(--ink-muted)]">Mục cần ôn lại</div>
                 <div className="type-page-title text-[var(--semantic-danger)] tabular-nums">
-                  {studyData.wrongQuestionIds.length}
+                  {progressSummary.totalNeedReview}
                 </div>
                 <p className="type-sm text-[var(--ink-muted)]">
-                  Tổng hợp từ các lần làm sai gần nhất
+                  Tổng hợp từ câu làm sai, sách và flashcard cần ôn
                 </p>
+              </div>
+            </div>
+
+            {/* Progress Breakdown by Study Format */}
+            <div className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl p-6 sm:p-8 space-y-5">
+              <h2 className="type-heading text-[var(--ink-primary)]">
+                Tiến độ theo từng hình thức học
+              </h2>
+
+              <div
+                className={`grid grid-cols-1 ${
+                  hasOralItems ? 'md:grid-cols-3' : 'md:grid-cols-2'
+                } gap-6`}
+              >
+                {/* Question Bank */}
+                <div className="space-y-2.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="type-body font-semibold text-[var(--ink-primary)]">
+                      Ngân hàng câu hỏi
+                    </span>
+                    <span className="type-sm font-semibold text-[var(--ink-primary)] tabular-nums">
+                      {progressSummary.questions.mastered} / {progressSummary.questions.total}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full bg-[var(--surface-subtle)] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[var(--accent-primary)] rounded-full transition-[width] duration-300 ease-out"
+                      style={{ width: `${progressSummary.questions.completionRate}%` }}
+                    />
+                  </div>
+                  <p className="type-sm text-[var(--ink-muted)] tabular-nums">
+                    Đã làm {progressSummary.questions.attempted} câu · Chính xác{' '}
+                    {progressSummary.questions.accuracy}%
+                  </p>
+                </div>
+
+                {/* Book & Oral Flashcards (GDTMQT) */}
+                {hasOralItems && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="type-body font-semibold text-[var(--ink-primary)]">
+                        Đề vấn đáp (Sách & Flashcard)
+                      </span>
+                      <span className="type-sm font-semibold text-[var(--ink-primary)] tabular-nums">
+                        {progressSummary.oral.mastered} / {progressSummary.oral.total}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full bg-[var(--surface-subtle)] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 rounded-full transition-[width] duration-300 ease-out"
+                        style={{ width: `${progressSummary.oral.completionRate}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 type-sm text-[var(--ink-muted)] tabular-nums">
+                      <span>
+                        Đã ôn {progressSummary.oral.attempted} câu · Nắm vững{' '}
+                        {progressSummary.oral.completionRate}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('studybook')}
+                        className="font-semibold text-[var(--accent-primary)] hover:underline shrink-0"
+                      >
+                        Mở sách
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Term Flashcards */}
+                <div className="space-y-2.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="type-body font-semibold text-[var(--ink-primary)]">
+                      Flashcard thuật ngữ
+                    </span>
+                    <span className="type-sm font-semibold text-[var(--ink-primary)] tabular-nums">
+                      {progressSummary.flashcards.mastered} / {progressSummary.flashcards.total}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full bg-[var(--surface-subtle)] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-amber-500 rounded-full transition-[width] duration-300 ease-out"
+                      style={{ width: `${progressSummary.flashcards.completionRate}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 type-sm text-[var(--ink-muted)] tabular-nums">
+                    <span>
+                      Đã lật {progressSummary.flashcards.attempted} thẻ · Nắm vững{' '}
+                      {progressSummary.flashcards.completionRate}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasOralItems) setGdtmqtFlashcardSource('terms');
+                        setSubTab('flashcards');
+                      }}
+                      className="font-semibold text-[var(--accent-primary)] hover:underline shrink-0"
+                    >
+                      Ôn thẻ
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
             <LearningHeatmap
               chapters={currentChapters}
-              questions={currentQuestions}
+              items={allTrackableItems}
               studyData={studyData}
+              hasOralItems={hasOralItems}
             />
 
             {/* Mastery by Chapter */}
@@ -681,19 +1064,26 @@ export const ReviewCenter: React.FC<ReviewCenterProps> = ({
                         {stat.chapter.title}
                       </span>
                       <span className="type-sm text-[var(--ink-muted)] tabular-nums">
-                        {stat.completed} / {stat.total} câu · Độ chính xác{' '}
+                        {stat.completed} / {stat.total} mục · Hoàn thành{' '}
                         <strong className="text-[var(--ink-primary)] font-semibold">
-                          {stat.accuracy}%
+                          {stat.completionRate}%
                         </strong>
+                        {stat.attempted > 0 && ` · Chính xác ${stat.accuracy}%`}
                       </span>
                     </div>
 
                     <div className="h-2 w-full bg-[var(--surface-subtle)] rounded-full overflow-hidden">
                       <div
                         className="h-full bg-[var(--accent-primary)] rounded-full transition-[width] duration-300 ease-out"
-                        style={{ width: `${stat.accuracy}%` }}
+                        style={{ width: `${stat.completionRate}%` }}
                       />
                     </div>
+
+                    <p className="type-sm text-[var(--ink-muted)] tabular-nums">
+                      Câu hỏi: {stat.quizCompleted}/{stat.quizTotal}
+                      {stat.oralTotal > 0 ? ` · Đề vấn đáp: ${stat.oralCompleted}/${stat.oralTotal}` : ''}
+                      {stat.flashTotal > 0 ? ` · Flashcard: ${stat.flashCompleted}/${stat.flashTotal}` : ''}
+                    </p>
                   </div>
                 ))}
               </div>

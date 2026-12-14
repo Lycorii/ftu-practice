@@ -19,7 +19,7 @@ import { IMK_CHAPTERS, IMK_QUESTIONS } from '../../data/imkData';
 import { TMA301_CHAPTERS, TMA301_QUESTIONS } from '../../data/tma301Data';
 import { GDTMQT_CHAPTERS, GDTMQT_QUESTIONS } from '../../data/gdtmqtData';
 import { Question, QuestionType, ChapterId, GeminiEvaluation, SubjectId } from '../../types';
-import { UserStudyData, SavedQuestionState } from '../../utils/storage';
+import { UserStudyData, SavedQuestionState, recordStudyItemProgress } from '../../utils/storage';
 import { randomizeQuestions, isContentDuplicatedInTitle, stripQuestionNumberPrefix } from '../../utils/questionUtils';
 import { AppSettings, DEFAULT_APP_SETTINGS } from '../../utils/settingsStorage';
 import {
@@ -29,6 +29,15 @@ import {
   getEffectiveCombo,
   resolveActionForEvent,
 } from '../../utils/shortcutManager';
+import { getApiUrl } from '../../utils/backendConfig';
+import { OralFlashcardDeck } from './OralFlashcardDeck';
+import { GDTMQT_ORAL_QA } from '../../data/gdtmqtOralQA';
+import {
+  getLastVisitedQuestion,
+  saveLastVisitedQuestion,
+  LastVisitedQuestion,
+} from '../../utils/lastVisited';
+import { FloatingResumeButton } from '../FloatingResumeButton';
 
 interface StudyWorkspaceProps {
   studyData: UserStudyData;
@@ -38,6 +47,7 @@ interface StudyWorkspaceProps {
   onUpdateSettings?: (newSettings: AppSettings) => void;
   shortcutConfig?: ShortcutConfig;
   isModalOpen?: boolean;
+  onOpenStudyBook?: () => void;
 }
 
 export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
@@ -48,7 +58,9 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
   onUpdateSettings,
   shortcutConfig = DEFAULT_SHORTCUT_CONFIG,
   isModalOpen = false,
+  onOpenStudyBook,
 }) => {
+  const [gdtmqtStudyView, setGdtmqtStudyView] = useState<'questions' | 'oral_flashcards'>('questions');
   const currentChapters =
     activeSubject === 'gdtmqt'
       ? GDTMQT_CHAPTERS
@@ -171,6 +183,9 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     setSelectedChapter('all');
     setDatasetFilter('all');
     setDifficultyFilter('all');
+    if (activeSubject !== 'gdtmqt') {
+      setGdtmqtStudyView('questions');
+    }
 
     const map: Record<string, Question> = {};
     const shuffledList = randomizeQuestions(questionsList);
@@ -179,18 +194,31 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     });
     setRandomizedQuestionsMap(map);
 
-    const firstSubmitted = questionsList.find((q) => {
-      const isCompleted = studyData.completedQuestions[q.id]?.lastAttemptAt !== undefined;
-      const hasSavedState = studyData.questionStates?.[q.id]?.showResult;
-      return isCompleted || hasSavedState;
-    });
-
-    if (firstSubmitted) {
-      setActiveQuestionId(firstSubmitted.id);
-    } else if (questionsList.length > 0) {
+    if (questionsList.length > 0) {
+      activeQuestionIdRef.current = questionsList[0].id;
+      prevActiveChapterIdRef.current = questionsList[0].chapterId;
       setActiveQuestionId(questionsList[0].id);
     }
     setLoadedChunkCount(1);
+
+    // Load last visited question for the newly selected subject as a launch resume prompt
+    const savedLast = getLastVisitedQuestion(activeSubject);
+    if (savedLast) {
+      const idx = questionsList.findIndex((q) => q.id === savedLast.questionId);
+      if (idx > 0) {
+        setResumeQuestionTarget({
+          questionId: savedLast.questionId,
+          questionIndex: idx,
+          label: `Câu ${idx + 1}`,
+          updatedAt: savedLast.updatedAt,
+        });
+      } else {
+        setResumeQuestionTarget(null);
+      }
+    } else {
+      setResumeQuestionTarget(null);
+    }
+    hasUserNavigatedQuestionRef.current = false;
   }, [activeSubject]);
 
   const filteredQuestions = useMemo(() => {
@@ -274,13 +302,37 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
   );
 
   const [activeQuestionId, setActiveQuestionId] = useState<string>(() => {
-    const firstSubmitted = currentQuestions.find((q) => {
-      const isCompleted = studyData.completedQuestions[q.id]?.lastAttemptAt !== undefined;
-      const hasSavedState = studyData.questionStates?.[q.id]?.showResult;
-      return isCompleted || hasSavedState;
-    });
-    return firstSubmitted?.id || filteredQuestions[0]?.id || currentQuestions[0].id;
+    return filteredQuestions[0]?.id || currentQuestions[0].id;
   });
+
+  const [resumeQuestionTarget, setResumeQuestionTarget] = useState<LastVisitedQuestion | null>(() => {
+    const savedLast = getLastVisitedQuestion(activeSubject);
+    if (!savedLast) return null;
+    const idx = currentQuestions.findIndex((q) => q.id === savedLast.questionId);
+    if (idx <= 0) return null;
+    return {
+      questionId: savedLast.questionId,
+      questionIndex: idx,
+      label: `Câu ${idx + 1}`,
+      updatedAt: savedLast.updatedAt,
+    };
+  });
+  const [isScrolledDown, setIsScrolledDown] = useState(false);
+  const hasUserNavigatedQuestionRef = useRef(false);
+
+  const activeQuestionIdRef = useRef<string>(activeQuestionId);
+  const pointerPosRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: -1,
+    y: -1,
+    active: false,
+  });
+  const isProgrammaticScrollRef = useRef<boolean>(false);
+  const programmaticScrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const programmaticScrollMaxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingScrollRafRef = useRef<number | null>(null);
+  const pendingScrollRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevActiveChapterIdRef = useRef<ChapterId | null>(null);
+  const prevDisplayModeRef = useRef(settings.displayMode);
 
   const activeQuestion =
     randomizedQuestionsMap[activeQuestionId] ||
@@ -335,7 +387,75 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
 
   const sidebarContainerRef = useRef<HTMLDivElement>(null);
 
+  const cancelProgrammaticScrollLock = useCallback(() => {
+    isProgrammaticScrollRef.current = false;
+    if (programmaticScrollSettleTimerRef.current) {
+      clearTimeout(programmaticScrollSettleTimerRef.current);
+      programmaticScrollSettleTimerRef.current = null;
+    }
+    if (programmaticScrollMaxTimerRef.current) {
+      clearTimeout(programmaticScrollMaxTimerRef.current);
+      programmaticScrollMaxTimerRef.current = null;
+    }
+    if (pendingScrollRafRef.current !== null) {
+      cancelAnimationFrame(pendingScrollRafRef.current);
+      pendingScrollRafRef.current = null;
+    }
+    if (pendingScrollRetryTimerRef.current) {
+      clearTimeout(pendingScrollRetryTimerRef.current);
+      pendingScrollRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const beginProgrammaticScroll = useCallback(
+    (targetId: string) => {
+      cancelProgrammaticScrollLock();
+      isProgrammaticScrollRef.current = true;
+
+      const scheduleRelease = (delayMs: number) => {
+        if (programmaticScrollSettleTimerRef.current) {
+          clearTimeout(programmaticScrollSettleTimerRef.current);
+        }
+        programmaticScrollSettleTimerRef.current = setTimeout(() => {
+          cancelProgrammaticScrollLock();
+        }, delayMs);
+      };
+
+      programmaticScrollMaxTimerRef.current = setTimeout(() => {
+        cancelProgrammaticScrollLock();
+      }, 2200);
+
+      let attempts = 0;
+      const tryScroll = () => {
+        const el = document.getElementById(`question-${targetId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          // If element is already centered and fires no scroll events, release after a brief window
+          scheduleRelease(260);
+          return;
+        }
+        attempts += 1;
+        if (attempts < 12) {
+          pendingScrollRetryTimerRef.current = setTimeout(() => {
+            pendingScrollRafRef.current = requestAnimationFrame(tryScroll);
+          }, 30);
+        } else {
+          cancelProgrammaticScrollLock();
+        }
+      };
+
+      pendingScrollRafRef.current = requestAnimationFrame(tryScroll);
+    },
+    [cancelProgrammaticScrollLock]
+  );
+
+  useEffect(() => {
+    return () => cancelProgrammaticScrollLock();
+  }, [cancelProgrammaticScrollLock]);
+
   const handleSelectQuestion = (id: string) => {
+    hasUserNavigatedQuestionRef.current = true;
+    activeQuestionIdRef.current = id;
     setActiveQuestionId(id);
     const targetQ = randomizedQuestionsMap[id] || currentQuestions.find((q) => q.id === id) || currentQuestions[0];
     const existing = studyData.questionStates?.[id];
@@ -366,41 +486,70 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
           setLoadedChunkCount(requiredChunk);
         }
       }
-      setTimeout(() => {
-        const el = document.getElementById(`question-${id}`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      }, 80);
+      beginProgrammaticScroll(id);
     }
   };
+
+  useEffect(() => {
+    if (
+      settings.displayMode === 'continuous' &&
+      prevDisplayModeRef.current !== 'continuous' &&
+      activeQuestionId
+    ) {
+      const targetIdx = filteredQuestions.findIndex((q) => q.id === activeQuestionId);
+      if (targetIdx !== -1) {
+        const requiredChunk = Math.ceil((targetIdx + 1) / chunkSize);
+        if (loadedChunkCount < requiredChunk) {
+          setLoadedChunkCount(requiredChunk);
+        }
+      }
+      beginProgrammaticScroll(activeQuestionId);
+    }
+    prevDisplayModeRef.current = settings.displayMode;
+  }, [settings.displayMode, activeQuestionId, filteredQuestions, chunkSize, loadedChunkCount, beginProgrammaticScroll]);
 
   useEffect(() => {
     if (!activeQuestionId) return;
 
     const activeQ = currentQuestions.find((q) => q.id === activeQuestionId);
-    if (activeQ && !expandedChapters[activeQ.chapterId]) {
-      setExpandedChapters((prev) => ({ ...prev, [activeQ.chapterId]: true }));
+    if (activeQ) {
+      const chapterChanged =
+        prevActiveChapterIdRef.current !== null &&
+        prevActiveChapterIdRef.current !== activeQ.chapterId;
+      prevActiveChapterIdRef.current = activeQ.chapterId;
+
+      if (chapterChanged) {
+        setExpandedChapters((prev) =>
+          prev[activeQ.chapterId] === false ? { ...prev, [activeQ.chapterId]: true } : prev
+        );
+      }
     }
 
-    const timer = setTimeout(() => {
+    const rafId = requestAnimationFrame(() => {
       const container = sidebarContainerRef.current;
       const activeEl = document.getElementById(`left-q-${activeQuestionId}`);
       if (container && activeEl) {
         const containerRect = container.getBoundingClientRect();
         const activeRect = activeEl.getBoundingClientRect();
-        const relativeTop = activeRect.top - containerRect.top + container.scrollTop;
-        const targetScrollTop = relativeTop - container.clientHeight / 2 + activeRect.height / 2;
+        const margin = 28;
+        const isComfortablyVisible =
+          activeRect.top >= containerRect.top + margin &&
+          activeRect.bottom <= containerRect.bottom - margin;
 
-        container.scrollTo({
-          top: Math.max(0, targetScrollTop),
-          behavior: 'smooth',
-        });
+        if (!isComfortablyVisible) {
+          const relativeTop = activeRect.top - containerRect.top + container.scrollTop;
+          const targetScrollTop = relativeTop - container.clientHeight / 2 + activeRect.height / 2;
+
+          container.scrollTo({
+            top: Math.max(0, targetScrollTop),
+            behavior: 'smooth',
+          });
+        }
       }
-    }, 60);
+    });
 
-    return () => clearTimeout(timer);
-  }, [activeQuestionId, expandedChapters, currentQuestions]);
+    return () => cancelAnimationFrame(rafId);
+  }, [activeQuestionId, currentQuestions]);
 
   useEffect(() => {
     if (filteredQuestions.length > 0) {
@@ -592,7 +741,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     if (!essayText.trim()) return;
     setIsGrading(true);
     try {
-      const res = await fetch('/api/grade-essay', {
+      const res = await fetch(getApiUrl('/api/grade-essay'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -648,6 +797,8 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
   };
 
   useEffect(() => {
+    if (activeSubject === 'gdtmqt' && gdtmqtStudyView === 'oral_flashcards') return;
+
     const handleStudyKeyDown = (e: KeyboardEvent) => {
       const action = resolveActionForEvent(e, shortcutConfig, {
         page: 'study',
@@ -697,14 +848,14 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
         action === 'option_c' ||
         action === 'option_d'
       ) {
-        if (activeQuestion.type === 'multiple_choice' && activeQuestion.options) {
-          const qState = studyData.questionStates?.[activeQuestion.id];
-          const isDone =
-            settings.displayMode === 'continuous'
-              ? !!qState?.showResult || !!studyData.completedQuestions[activeQuestion.id]
-              : showResult;
+        const qState = studyData.questionStates?.[activeQuestion.id];
+        const isDone =
+          settings.displayMode === 'continuous'
+            ? !!qState?.showResult || !!studyData.completedQuestions[activeQuestion.id]
+            : showResult;
 
-          if (!isDone) {
+        if (!isDone) {
+          if (activeQuestion.type === 'multiple_choice' && activeQuestion.options) {
             const optionIndexMap = {
               option_a: 0,
               option_b: 1,
@@ -715,13 +866,26 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
             if (optIdx < activeQuestion.options.length) {
               e.preventDefault();
               setSelectedOption(optIdx);
-              saveProgress({
-                selectedOption: optIdx,
-                selectedOptionText: activeQuestion.options[optIdx],
-              });
               if (settings.displayMode === 'continuous') {
                 handleContinuousOptionSelect(activeQuestion, optIdx);
+              } else {
+                saveProgress({
+                  selectedOption: optIdx,
+                  selectedOptionText: activeQuestion.options[optIdx],
+                });
               }
+            }
+          } else if (
+            activeQuestion.type === 'true_false' &&
+            (action === 'option_a' || action === 'option_b')
+          ) {
+            e.preventDefault();
+            const boolVal = action === 'option_a';
+            setSelectedBool(boolVal);
+            if (settings.displayMode === 'continuous') {
+              handleContinuousBoolSelect(activeQuestion, boolVal);
+            } else {
+              saveProgress({ selectedBool: boolVal });
             }
           }
         }
@@ -738,10 +902,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
           } else {
             const nextIdx = filteredQuestions.findIndex((q) => q.id === activeQuestion.id) + 1;
             if (nextIdx < filteredQuestions.length) {
-              const nextId = filteredQuestions[nextIdx].id;
-              activeQuestionIdRef.current = nextId;
-              setActiveQuestionId(nextId);
-              document.getElementById(`question-${nextId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              handleSelectQuestion(filteredQuestions[nextIdx].id);
             }
           }
           return;
@@ -780,18 +941,106 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     essayText,
     settings.displayMode,
     studyData,
+    activeSubject,
+    gdtmqtStudyView,
   ]);
-
-  const activeQuestionIdRef = useRef<string>(activeQuestionId);
-  const pointerPosRef = useRef<{ x: number; y: number; active: boolean }>({
-    x: -1,
-    y: -1,
-    active: false,
-  });
 
   useEffect(() => {
     activeQuestionIdRef.current = activeQuestionId;
   }, [activeQuestionId]);
+
+  // Track vertical page scroll for showing "Lên đầu trang" in the lower-right corner
+  useEffect(() => {
+    const handleWindowScroll = () => {
+      setIsScrolledDown(window.scrollY > 240);
+    };
+    handleWindowScroll();
+    window.addEventListener('scroll', handleWindowScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleWindowScroll);
+  }, []);
+
+  // Persist last visited question & auto-clear launch resume prompt once user reaches or passes it
+  useEffect(() => {
+    if (!activeQuestionId) return;
+    if (activeSubject === 'gdtmqt' && gdtmqtStudyView === 'oral_flashcards') return;
+
+    const fullIdx = currentQuestions.findIndex((q) => q.id === activeQuestionId);
+    if (fullIdx < 0) return;
+
+    if (resumeQuestionTarget) {
+      if (fullIdx >= resumeQuestionTarget.questionIndex) {
+        setResumeQuestionTarget(null);
+        hasUserNavigatedQuestionRef.current = true;
+        saveLastVisitedQuestion(activeSubject, {
+          questionId: activeQuestionId,
+          questionIndex: fullIdx,
+          label: `Câu ${fullIdx + 1}`,
+          updatedAt: Date.now(),
+        });
+      }
+      return;
+    }
+
+    if (hasUserNavigatedQuestionRef.current || fullIdx > 0) {
+      saveLastVisitedQuestion(activeSubject, {
+        questionId: activeQuestionId,
+        questionIndex: fullIdx,
+        label: `Câu ${fullIdx + 1}`,
+        updatedAt: Date.now(),
+      });
+    }
+  }, [activeQuestionId, activeSubject, currentQuestions, gdtmqtStudyView, resumeQuestionTarget]);
+
+  const handleResumeLastQuestion = useCallback(() => {
+    if (!resumeQuestionTarget) return;
+    const targetId = resumeQuestionTarget.questionId;
+    const targetIdxInFiltered = filteredQuestions.findIndex((q) => q.id === targetId);
+
+    // If active filters currently hide the saved question, reset filters so the jump always succeeds
+    if (targetIdxInFiltered === -1) {
+      setSelectedChapters(currentChapters.map((c) => c.id));
+      setSelectedChapter('all');
+      setDatasetFilter('all');
+      setDifficultyFilter('all');
+      setSearchQuery('');
+      setLimitByCount(false);
+    }
+
+    setResumeQuestionTarget(null);
+    hasUserNavigatedQuestionRef.current = true;
+
+    const fullIdx = currentQuestions.findIndex((q) => q.id === targetId);
+    if (settings.displayMode === 'continuous') {
+      const idxForChunk = targetIdxInFiltered !== -1 ? targetIdxInFiltered : Math.max(0, fullIdx);
+      const requiredChunk = Math.ceil((idxForChunk + 1) / chunkSize);
+      setLoadedChunkCount((prev) => Math.max(prev, requiredChunk));
+    }
+
+    activeQuestionIdRef.current = targetId;
+    setActiveQuestionId(targetId);
+
+    if (settings.displayMode === 'continuous') {
+      beginProgrammaticScroll(targetId);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [
+    resumeQuestionTarget,
+    filteredQuestions,
+    currentChapters,
+    currentQuestions,
+    settings.displayMode,
+    chunkSize,
+    beginProgrammaticScroll,
+  ]);
+
+  const handleJumpToTop = useCallback(() => {
+    cancelProgrammaticScrollLock();
+    if (settings.displayMode !== 'continuous' && filteredQuestions.length > 0) {
+      handleSelectQuestion(filteredQuestions[0].id);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [cancelProgrammaticScrollLock, settings.displayMode, filteredQuestions]);
 
   useEffect(() => {
     if (settings.displayMode !== 'continuous') return;
@@ -863,6 +1112,8 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     const vpWidth = window.innerWidth;
     let maxArea = 0;
     let dominantId: string | null = null;
+    let currentActiveArea = 0;
+    const currentActiveId = activeQuestionIdRef.current;
 
     cardElements.forEach((el) => {
       const rect = el.getBoundingClientRect();
@@ -874,12 +1125,22 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
       const visibleHeight = Math.max(0, visibleBottom - visibleTop);
       const visibleWidth = Math.max(0, visibleRight - visibleLeft);
       const visibleArea = visibleHeight * visibleWidth;
+      const cardId = el.getAttribute('data-continuous-card-id');
+
+      if (cardId === currentActiveId) {
+        currentActiveArea = visibleArea;
+      }
 
       if (visibleArea > maxArea) {
         maxArea = visibleArea;
-        dominantId = el.getAttribute('data-continuous-card-id');
+        dominantId = cardId;
       }
     });
+
+    // Apply small hysteresis so near-equal visible areas never oscillate between adjacent cards
+    if (dominantId && dominantId !== currentActiveId && currentActiveArea >= maxArea * 0.9) {
+      return currentActiveId;
+    }
 
     return dominantId;
   }, [settings.displayMode]);
@@ -890,6 +1151,8 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     let rafId: number | null = null;
 
     const updateFocusedQuestion = (preferFallback: boolean) => {
+      if (isProgrammaticScrollRef.current) return;
+
       // Priority 1: Focus follows cursor whenever a question card is underneath the pointer
       const cursorQuestionId = findQuestionUnderCursor();
       if (cursorQuestionId) {
@@ -910,7 +1173,13 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     };
 
     const handlePointerMove = (e: MouseEvent) => {
+      const prev = pointerPosRef.current;
+      const movedEnough =
+        !prev.active || Math.abs(e.clientX - prev.x) >= 2 || Math.abs(e.clientY - prev.y) >= 2;
       pointerPosRef.current = { x: e.clientX, y: e.clientY, active: true };
+
+      if (!movedEnough || isProgrammaticScrollRef.current) return;
+
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => updateFocusedQuestion(false));
     };
@@ -919,8 +1188,25 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
       pointerPosRef.current = { ...pointerPosRef.current, active: false };
     };
 
+    const handleManualScrollIntent = () => {
+      if (isProgrammaticScrollRef.current) {
+        cancelProgrammaticScrollLock();
+      }
+    };
+
     // Listen only to window scroll (no capture) so internal sidebar scrolling never shifts question focus
     const handleWindowScroll = () => {
+      if (isProgrammaticScrollRef.current) {
+        if (programmaticScrollSettleTimerRef.current) {
+          clearTimeout(programmaticScrollSettleTimerRef.current);
+        }
+        programmaticScrollSettleTimerRef.current = setTimeout(() => {
+          isProgrammaticScrollRef.current = false;
+          programmaticScrollSettleTimerRef.current = null;
+        }, 140);
+        return;
+      }
+
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => updateFocusedQuestion(true));
     };
@@ -928,15 +1214,21 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     window.addEventListener('mousemove', handlePointerMove, { passive: true });
     document.documentElement.addEventListener('mouseleave', handlePointerLeaveWindow);
     window.addEventListener('scroll', handleWindowScroll, { passive: true });
+    window.addEventListener('wheel', handleManualScrollIntent, { passive: true });
+    window.addEventListener('touchstart', handleManualScrollIntent, { passive: true });
 
     const initialTimer = setTimeout(() => {
-      updateFocusedQuestion(true);
+      if (!isProgrammaticScrollRef.current) {
+        updateFocusedQuestion(true);
+      }
     }, 120);
 
     return () => {
       window.removeEventListener('mousemove', handlePointerMove);
       document.documentElement.removeEventListener('mouseleave', handlePointerLeaveWindow);
       window.removeEventListener('scroll', handleWindowScroll);
+      window.removeEventListener('wheel', handleManualScrollIntent);
+      window.removeEventListener('touchstart', handleManualScrollIntent);
       clearTimeout(initialTimer);
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
@@ -944,12 +1236,16 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     settings.displayMode,
     findQuestionUnderCursor,
     calculateDominantQuestionInViewport,
-    visibleQuestions.length,
+    cancelProgrammaticScrollLock,
   ]);
 
   const handleContinuousCardMouseMove = (qId: string, e: React.MouseEvent) => {
-    if (settings.displayMode !== 'continuous') return;
+    if (settings.displayMode !== 'continuous' || isProgrammaticScrollRef.current) return;
+    const prev = pointerPosRef.current;
+    const movedEnough =
+      !prev.active || Math.abs(e.clientX - prev.x) >= 2 || Math.abs(e.clientY - prev.y) >= 2;
     pointerPosRef.current = { x: e.clientX, y: e.clientY, active: true };
+    if (!movedEnough) return;
     if (activeQuestionIdRef.current !== qId) {
       activeQuestionIdRef.current = qId;
       setActiveQuestionId(qId);
@@ -957,8 +1253,12 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
   };
 
   const handleContinuousCardMouseEnter = (qId: string, e: React.MouseEvent) => {
-    if (settings.displayMode !== 'continuous') return;
+    if (settings.displayMode !== 'continuous' || isProgrammaticScrollRef.current) return;
+    const prev = pointerPosRef.current;
+    const movedEnough =
+      !prev.active || Math.abs(e.clientX - prev.x) >= 2 || Math.abs(e.clientY - prev.y) >= 2;
     pointerPosRef.current = { x: e.clientX, y: e.clientY, active: true };
+    if (!movedEnough) return;
     if (activeQuestionIdRef.current !== qId) {
       activeQuestionIdRef.current = qId;
       setActiveQuestionId(qId);
@@ -966,6 +1266,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
   };
 
   const handleContinuousOptionSelect = (q: Question, optIdx: number) => {
+    activeQuestionIdRef.current = q.id;
     setActiveQuestionId(q.id);
     const existing = studyData.questionStates?.[q.id] || { updatedAt: Date.now() };
     const optText = q.options ? q.options[optIdx] : null;
@@ -973,6 +1274,25 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
       ...existing,
       selectedOption: optIdx,
       selectedOptionText: optText,
+      updatedAt: Date.now(),
+    };
+    onUpdateStudyData({
+      ...studyData,
+      questionStates: {
+        ...(studyData.questionStates || {}),
+        [q.id]: updatedState,
+      },
+    });
+  };
+
+  const handleContinuousBoolSelect = (q: Question, boolVal: boolean) => {
+    activeQuestionIdRef.current = q.id;
+    setActiveQuestionId(q.id);
+    setSelectedBool(boolVal);
+    const existing = studyData.questionStates?.[q.id] || { updatedAt: Date.now() };
+    const updatedState: SavedQuestionState = {
+      ...existing,
+      selectedBool: boolVal,
       updatedAt: Date.now(),
     };
     onUpdateStudyData({
@@ -1140,6 +1460,61 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
   return (
     <div className="min-h-[calc(100dvh-4rem)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        {activeSubject === 'gdtmqt' && (
+          <div className="pt-5 pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Chế độ học GDTMQT"
+              className="inline-flex items-center p-1 bg-[var(--surface-subtle)] rounded-xl border border-[var(--border-hairline)] self-start"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={gdtmqtStudyView === 'questions'}
+                onClick={() => setGdtmqtStudyView('questions')}
+                className={`px-3.5 py-2 rounded-lg type-sm font-semibold whitespace-nowrap shrink-0 tabular-nums transition-colors duration-150 ease-out ${
+                  gdtmqtStudyView === 'questions'
+                    ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                Ngân hàng bài tập ({currentQuestions.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={gdtmqtStudyView === 'oral_flashcards'}
+                onClick={() => setGdtmqtStudyView('oral_flashcards')}
+                className={`px-3.5 py-2 rounded-lg type-sm font-semibold whitespace-nowrap shrink-0 tabular-nums transition-colors duration-150 ease-out ${
+                  gdtmqtStudyView === 'oral_flashcards'
+                    ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                Câu hỏi vấn đáp ({GDTMQT_ORAL_QA.length})
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeSubject === 'gdtmqt' && gdtmqtStudyView === 'oral_flashcards' ? (
+          <div className="py-6 sm:py-8">
+            <OralFlashcardDeck
+              items={GDTMQT_ORAL_QA}
+              isActive={activeSubject === 'gdtmqt' && gdtmqtStudyView === 'oral_flashcards' && !isModalOpen}
+              bookmarks={studyData.bookmarks}
+              onToggleBookmark={toggleBookmark}
+              onOpenStudyBook={onOpenStudyBook}
+              completedQuestions={studyData.completedQuestions}
+              onRecordProgress={(itemId, status) => {
+                const next = recordStudyItemProgress(studyData, itemId, status, 'flashcard');
+                if (next !== studyData) {
+                  onUpdateStudyData(next);
+                }
+              }}
+            />
+          </div>
+        ) : (
         <div className="flex flex-col lg:flex-row gap-6 lg:items-stretch min-h-[calc(100dvh-4rem)]">
           {/* ================= LEFT FLOATING SIDEBAR (VERTICALLY CENTERED IN VIEWPORT) ================= */}
           <aside
@@ -1387,16 +1762,18 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
 
                 {currentChapters.map((chap) => {
                   const chapQuestions = filteredQuestions.filter((q) => q.chapterId === chap.id);
-                  const isExpanded = expandedChapters[chap.id];
+                  const isExpanded = expandedChapters[chap.id] ?? true;
+                  const containsActive = chapQuestions.some((q) => q.id === activeQuestionId);
 
                   return (
                     <div key={chap.id}>
                       <button
                         type="button"
+                        aria-expanded={isExpanded}
                         onClick={() =>
                           setExpandedChapters((prev) => ({
                             ...prev,
-                            [chap.id]: !prev[chap.id],
+                            [chap.id]: !(prev[chap.id] ?? true),
                           }))
                         }
                         className="w-full flex items-center justify-between gap-2 py-2 px-2.5 text-left rounded-lg hover:bg-[var(--surface-subtle)] transition-colors duration-150 ease-out"
@@ -1407,7 +1784,13 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                           ) : (
                             <ChevronRight className="w-4 h-4 text-[var(--ink-muted)] shrink-0" />
                           )}
-                          <span className="type-sm font-semibold text-[var(--ink-primary)] truncate">
+                          <span
+                            className={`type-sm font-semibold truncate ${
+                              !isExpanded && containsActive
+                                ? 'text-[var(--accent-primary)]'
+                                : 'text-[var(--ink-primary)]'
+                            }`}
+                          >
                             {chap.title}
                           </span>
                         </span>
@@ -1600,7 +1983,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                       : activeQuestion.type === 'multiple_choice'
                       ? `Chọn một phương án chính xác nhất. Phím nhanh: ${formatComboLabel(getEffectiveCombo('option_a', shortcutConfig))}, ${formatComboLabel(getEffectiveCombo('option_b', shortcutConfig))}, ${formatComboLabel(getEffectiveCombo('option_c', shortcutConfig))}, ${formatComboLabel(getEffectiveCombo('option_d', shortcutConfig))} và ${formatComboLabel(getEffectiveCombo('submit_or_next', shortcutConfig))}.`
                       : activeQuestion.type === 'true_false'
-                      ? 'Xác định nhận định dưới đây là Đúng hay Sai và ghi chú căn cứ pháp lý nếu cần.'
+                      ? `Xác định nhận định dưới đây là Đúng hay Sai. Phím nhanh: ${formatComboLabel(getEffectiveCombo('option_a', shortcutConfig))} (Đúng), ${formatComboLabel(getEffectiveCombo('option_b', shortcutConfig))} (Sai) và ${formatComboLabel(getEffectiveCombo('submit_or_next', shortcutConfig))}.`
                       : 'Phân tích tình huống theo cấu trúc: căn cứ pháp lý, lập luận và kết luận.'}
                   </p>
 
@@ -1784,8 +2167,8 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                         className="grid grid-cols-2 gap-3 max-w-md"
                       >
                         {[
-                          { val: true, label: 'Đúng' },
-                          { val: false, label: 'Sai' },
+                          { val: true, label: 'Đúng', keyLabel: 'A' },
+                          { val: false, label: 'Sai', keyLabel: 'B' },
                         ].map((opt) => {
                           const isSelected = selectedBool === opt.val;
                           const isCorrectOption = activeQuestion.correctBool === opt.val;
@@ -1811,10 +2194,26 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                               type="button"
                               role="radio"
                               aria-checked={isSelected}
-                              onClick={() => setSelectedBool(opt.val)}
+                              onClick={() => {
+                                setSelectedBool(opt.val);
+                                saveProgress({ selectedBool: opt.val });
+                              }}
                               disabled={showResult}
-                              className={`py-3 px-4 rounded-xl border type-body font-semibold flex items-center justify-center gap-2 transition-colors duration-150 ease-out ${btnStyle}`}
+                              className={`py-3 px-4 rounded-xl border type-body font-semibold flex items-center justify-center gap-2.5 transition-colors duration-150 ease-out ${btnStyle}`}
                             >
+                              <span
+                                className={`w-6 h-6 rounded-md border type-sm font-semibold flex items-center justify-center shrink-0 transition-colors duration-150 ${
+                                  showResult && isCorrectOption
+                                    ? 'bg-[var(--semantic-success)] text-white border-[var(--semantic-success)]'
+                                    : showResult && isSelected && !isCorrectOption
+                                    ? 'bg-[var(--semantic-danger)] text-white border-[var(--semantic-danger)]'
+                                    : isSelected
+                                    ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
+                                    : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
+                                }`}
+                              >
+                                {opt.keyLabel}
+                              </span>
                               {opt.val ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
                               <span>{opt.label}</span>
                             </button>
@@ -2038,6 +2437,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                       id={`question-${q.id}`}
                       data-continuous-card-id={q.id}
                       onClick={() => {
+                        cancelProgrammaticScrollLock();
                         activeQuestionIdRef.current = q.id;
                         setActiveQuestionId(q.id);
                       }}
@@ -2152,11 +2552,14 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
 
                       {q.type === 'true_false' && (
                         <div className="grid grid-cols-2 gap-3 max-w-md">
-                          {[true, false].map((bVal) => {
+                          {[
+                            { val: true, label: 'Đúng', keyLabel: 'A' },
+                            { val: false, label: 'Sai', keyLabel: 'B' },
+                          ].map((opt) => {
                             const currentBool =
                               qState?.selectedBool ?? (q.id === activeQuestion.id ? selectedBool : null);
-                            const isSelected = currentBool === bVal;
-                            const isCorrect = q.correctBool === bVal;
+                            const isSelected = currentBool === opt.val;
+                            const isCorrect = q.correctBool === opt.val;
 
                             let btnClass =
                               'border-[var(--border-hairline)] bg-[var(--surface-primary)] text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)]';
@@ -2175,19 +2578,30 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
 
                             return (
                               <button
-                                key={String(bVal)}
+                                key={String(opt.val)}
                                 type="button"
                                 disabled={isSubmitted}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setActiveQuestionId(q.id);
-                                  setSelectedBool(bVal);
-                                  saveProgress({ selectedBool: bVal });
+                                  if (!isSubmitted) handleContinuousBoolSelect(q, opt.val);
                                 }}
-                                className={`py-2.5 rounded-xl border type-body font-semibold flex items-center justify-center gap-2 transition-colors duration-150 ease-out ${btnClass}`}
+                                className={`py-2.5 px-3 rounded-xl border type-body font-semibold flex items-center justify-center gap-2 transition-colors duration-150 ease-out ${btnClass}`}
                               >
-                                {bVal ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-                                <span>{bVal ? 'Đúng' : 'Sai'}</span>
+                                <span
+                                  className={`w-6 h-6 rounded-md border type-sm font-semibold flex items-center justify-center shrink-0 transition-colors duration-150 ${
+                                    isSubmitted && isCorrect
+                                      ? 'bg-[var(--semantic-success)] text-white border-[var(--semantic-success)]'
+                                      : isSubmitted && isSelected && !isCorrect
+                                      ? 'bg-[var(--semantic-danger)] text-white border-[var(--semantic-danger)]'
+                                      : isSelected
+                                      ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
+                                      : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
+                                  }`}
+                                >
+                                  {opt.keyLabel}
+                                </span>
+                                {opt.val ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+                                <span>{opt.label}</span>
                               </button>
                             );
                           })}
@@ -2251,7 +2665,30 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
             )}
           </main>
         </div>
+        )}
       </div>
+
+      {/* Lower-right floating Resume / Jump-to-Top button for Questions view */}
+      {!(activeSubject === 'gdtmqt' && gdtmqtStudyView === 'oral_flashcards') && (
+        <FloatingResumeButton
+          mode={
+            resumeQuestionTarget
+              ? 'resume'
+              : isScrolledDown || currentIndex > 0
+              ? 'top'
+              : 'hidden'
+          }
+          resumeLabel={
+            resumeQuestionTarget ? `Tiếp tục ${resumeQuestionTarget.label}` : undefined
+          }
+          onResume={handleResumeLastQuestion}
+          onDismissResume={() => {
+            setResumeQuestionTarget(null);
+            hasUserNavigatedQuestionRef.current = true;
+          }}
+          onJumpToTop={handleJumpToTop}
+        />
+      )}
     </div>
   );
 };

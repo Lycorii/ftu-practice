@@ -10,7 +10,7 @@ import { QUESTIONS } from './src/data/ipLawData.ts';
 import { IMK_QUESTIONS } from './src/data/imkData.ts';
 import { TMA301_QUESTIONS } from './src/data/tma301Data.ts';
 import { GDTMQT_QUESTIONS } from './src/data/gdtmqtData.ts';
-import { GameRoom, Player, Question, GeminiEvaluation, RoomConfig, QuestionType } from './src/types/index.ts';
+import { GameRoom, Player, PlayerAnswer, Question, GeminiEvaluation, RoomConfig, QuestionType } from './src/types/index.ts';
 import { randomizeQuestions } from './src/utils/questionUtils.ts';
 
 dotenv.config();
@@ -22,7 +22,62 @@ const app = express();
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const server = http.createServer(app);
 
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
+
+// Allowed browser origins for cross-origin REST API & WebSocket connections (e.g. GitHub Pages)
+const configuredOrigins = (process.env.ALLOWED_ORIGINS || 'https://merz26.github.io')
+  .split(',')
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .map((entry) => {
+    try {
+      return new URL(entry).origin;
+    } catch {
+      return '';
+    }
+  })
+  .filter(Boolean);
+
+const ALLOWED_ORIGINS = new Set<string>(configuredOrigins);
+
+function isOriginAllowed(origin: string | undefined, hostHeader: string | undefined): boolean {
+  if (!origin) return true; // Same-origin or non-browser requests without Origin
+  try {
+    const parsedOrigin = new URL(origin);
+    if (ALLOWED_ORIGINS.has(parsedOrigin.origin)) return true;
+    if (hostHeader && parsedOrigin.host.toLowerCase() === hostHeader.toLowerCase()) {
+      return true;
+    }
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      (parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin, req.headers.host)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') {
+    if (origin && !isOriginAllowed(origin, req.headers.host)) {
+      res.status(403).end();
+      return;
+    }
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 
 // AI Studio Control Plane and Health Probes
 app.get('/__aistudio_internal_control_plane/dev/status', (_req, res) => {
@@ -174,23 +229,91 @@ Cung cấp nhận xét chuyên sâu, văn phong sư phạm chuẩn mực.`;
 // REST API for individual essay grading
 app.post('/api/grade-essay', async (req, res) => {
   try {
-    const { questionTitle, questionPrompt, modelAnswer, legalGround, studentAnswer } = req.body;
+    const body = req.body || {};
+    const fields = ['questionTitle', 'questionPrompt', 'modelAnswer', 'legalGround', 'studentAnswer'] as const;
+    for (const field of fields) {
+      if (body[field] !== undefined && typeof body[field] !== 'string') {
+        res.status(400).json({ success: false, error: `Invalid ${field}` });
+        return;
+      }
+    }
+    const studentAnswer = (body.studentAnswer || '') as string;
+    if (studentAnswer.length > 15000) {
+      res.status(400).json({ success: false, error: 'Essay exceeds maximum length' });
+      return;
+    }
     const evaluation = await gradeEssayWithGemini(
-      questionTitle || '',
-      questionPrompt || '',
-      modelAnswer || '',
-      legalGround || '',
-      studentAnswer || ''
+      ((body.questionTitle || '') as string).slice(0, 1000),
+      ((body.questionPrompt || '') as string).slice(0, 10000),
+      ((body.modelAnswer || '') as string).slice(0, 10000),
+      ((body.legalGround || '') as string).slice(0, 1000),
+      studentAnswer
     );
     res.json({ success: true, evaluation });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: error.message || 'Grading failed' });
   }
 });
 
 // In-memory Room State for Realtime Multiplayer
+const MIN_ROOM_PLAYERS = 2;
+const MAX_ROOM_PLAYERS = 10;
 const rooms: Record<string, GameRoom> = {};
 const playerSockets: Record<string, WebSocket> = {};
+const disconnectTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+
+function clampMaxPlayers(raw: unknown, minFloor = MIN_ROOM_PLAYERS): number {
+  const parsed = typeof raw === 'number' ? raw : Number(raw);
+  const safeFloor = Math.min(MAX_ROOM_PLAYERS, Math.max(MIN_ROOM_PLAYERS, minFloor));
+  if (!Number.isFinite(parsed)) return Math.max(safeFloor, 6);
+  return Math.min(MAX_ROOM_PLAYERS, Math.max(safeFloor, Math.floor(parsed)));
+}
+
+function findRoomByCode(code?: string): GameRoom | undefined {
+  if (!code || typeof code !== 'string') return undefined;
+  const clean = code.trim().toUpperCase();
+  return Object.values(rooms).find((r) => r.code.toUpperCase() === clean);
+}
+
+function sanitizeAnswersMap(raw: unknown): Record<string, PlayerAnswer> {
+  const safe: Record<string, PlayerAnswer> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return safe;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      safe[key] = val as PlayerAnswer;
+    }
+  }
+  return safe;
+}
+
+function isAnswerProvided(a?: PlayerAnswer): boolean {
+  if (!a) return false;
+  if (a.selectedOption !== undefined) return true;
+  if (a.selectedBool !== undefined) return true;
+  if (typeof a.essayText === 'string' && a.essayText.trim().length > 0) return true;
+  if (
+    a.clozeAnswers &&
+    typeof a.clozeAnswers === 'object' &&
+    Object.values(a.clozeAnswers).some((v) => typeof v === 'string' && v.trim().length > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function computePlayerProgress(room: GameRoom, player: Player) {
+  const totalQuestions = room.questions.length || room.config.questionCount || 1;
+  let answeredCount = 0;
+  room.questions.forEach((q) => {
+    if (isAnswerProvided(player.answers?.[q.id])) {
+      answeredCount += 1;
+    }
+  });
+  player.progress = answeredCount;
+  player.totalQuestions = totalQuestions;
+  return { answeredCount, totalQuestions };
+}
 
 // Helper to filter questions based on room configuration
 function selectQuestionsForRoom(config: RoomConfig): Question[] {
@@ -304,8 +427,208 @@ function broadcastToRoom(roomId: string, message: any) {
   });
 }
 
-// WebSocket server setup
-const wss = new WebSocketServer({ server, path: '/ws' });
+function finalizeRoomIfAllSubmitted(room: GameRoom) {
+  if (room.status !== 'in_exam') return;
+  const players = Object.values(room.players);
+  if (players.length === 0) return;
+  if (!players.every((p) => p.submitted)) return;
+
+  const essayQuestions = room.questions.filter((q) => q.type === 'essay');
+  if (essayQuestions.length === 0) {
+    room.status = 'review';
+    broadcastToRoom(room.id, {
+      type: 'exam_finished',
+      room,
+    });
+    return;
+  }
+
+  room.status = 'grading';
+  broadcastToRoom(room.id, {
+    type: 'grading_started',
+    room,
+  });
+
+  // Asynchronous Gemini evaluation queue for all essay answers
+  (async () => {
+    try {
+      for (const playerItem of Object.values(room.players)) {
+        for (const q of essayQuestions) {
+          const ans = playerItem.answers[q.id];
+          const essayText = ans?.essayText || '';
+          if (essayText.trim()) {
+            const evalResult = await gradeEssayWithGemini(
+              q.title,
+              q.content,
+              q.modelAnswer || '',
+              q.legalGround || '',
+              essayText
+            );
+            if (ans) {
+              ans.geminiReview = evalResult;
+              ans.score = evalResult.score;
+              playerItem.totalScore =
+                Math.round((playerItem.totalScore + evalResult.score / 2) * 10) / 10;
+            }
+          } else if (ans) {
+            ans.geminiReview = {
+              score: 0,
+              legal_basis_evaluation: 'Thí sinh chưa nhập nội dung tự luận.',
+              argument_evaluation: 'Không có lập luận.',
+              feedback: 'Chưa hoàn thành câu hỏi tự luận.',
+              suggested_answer: q.modelAnswer || '',
+            };
+            ans.score = 0;
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Error during room essay grading:', err);
+    } finally {
+      room.status = 'review';
+      broadcastToRoom(room.id, {
+        type: 'exam_finished',
+        room,
+      });
+    }
+  })();
+}
+
+function submitPlayerExam(
+  room: GameRoom,
+  playerId: string,
+  incomingAnswers?: unknown
+): GameRoom | null {
+  const player = room.players[playerId];
+  if (!player) return null;
+
+  // Idempotent if already submitted (still ensure progress/state are synced)
+  if (player.submitted) {
+    if (room.status === 'in_exam') {
+      finalizeRoomIfAllSubmitted(room);
+    }
+    return room;
+  }
+
+  // Merge incoming answers with any previously streamed answers so nothing is lost
+  const mergedAnswers: Record<string, PlayerAnswer> = {
+    ...(player.answers || {}),
+    ...sanitizeAnswersMap(incomingAnswers),
+  };
+  player.answers = mergedAnswers;
+  player.submitted = true;
+  player.submittedAt = Date.now();
+  player.disconnected = false;
+
+  computePlayerProgress(room, player);
+
+  // Auto-calculate objective scores (multiple_choice, cloze, true_false)
+  let autoScore = 0;
+
+  room.questions.forEach((q) => {
+    const ans = player.answers[q.id];
+    if (!ans) return;
+
+    if (q.type === 'multiple_choice') {
+      const correct =
+        ans.selectedOptionText !== undefined && q.options && q.correctOptionIndex !== undefined
+          ? ans.selectedOptionText === q.options[q.correctOptionIndex]
+          : ans.selectedOption === q.correctOptionIndex;
+      if (correct) {
+        ans.isCorrect = true;
+        ans.score = 1;
+        autoScore += 1;
+      } else {
+        ans.isCorrect = false;
+        ans.score = 0;
+      }
+    } else if (q.type === 'true_false') {
+      if (ans.selectedBool === q.correctBool) {
+        ans.isCorrect = true;
+        ans.score = 1;
+        autoScore += 1;
+      } else {
+        ans.isCorrect = false;
+        ans.score = 0;
+      }
+    } else if (q.type === 'cloze') {
+      const blanks = q.clozeBlanks || [];
+      let correctBlanks = 0;
+      blanks.forEach((b) => {
+        const userVal = (ans.clozeAnswers?.[b.id] || '').trim().toLowerCase();
+        const validList = [b.answer, ...(b.acceptableAnswers || [])].map((v) =>
+          v.trim().toLowerCase()
+        );
+        if (validList.includes(userVal)) {
+          correctBlanks++;
+        }
+      });
+      const blankRatio = blanks.length > 0 ? correctBlanks / blanks.length : 0;
+      ans.score = Math.round(blankRatio * 10) / 10;
+      ans.isCorrect = blankRatio >= 0.8;
+      autoScore += blankRatio;
+    }
+  });
+
+  player.totalScore = Math.round(autoScore * 10) / 10;
+
+  broadcastToRoom(room.id, {
+    type: 'player_submitted',
+    playerId,
+    room,
+  });
+
+  finalizeRoomIfAllSubmitted(room);
+  return room;
+}
+
+// Guaranteed HTTP fallback endpoint for exam submission if WebSocket momentarily drops
+app.post('/api/rooms/:code/submit', (req, res) => {
+  const { playerId, answers } = req.body || {};
+  if (typeof playerId !== 'string' || !playerId.trim()) {
+    res.status(400).json({ success: false, error: 'Missing playerId' });
+    return;
+  }
+  const room = findRoomByCode(req.params.code);
+  if (!room || !room.players[playerId]) {
+    res.status(404).json({ success: false, error: 'Room or participant not found' });
+    return;
+  }
+  const updatedRoom = submitPlayerExam(room, playerId, answers);
+  res.json({ success: true, room: updatedRoom });
+});
+
+// Lightweight room snapshot endpoint for resilience/sync
+app.get('/api/rooms/:code', (req, res) => {
+  const room = findRoomByCode(req.params.code);
+  if (!room) {
+    res.status(404).json({ success: false, error: 'Room not found' });
+    return;
+  }
+  res.json({ success: true, room });
+});
+
+// WebSocket server setup (noServer so Vite's HMR WebSocket on '/' is never blocked)
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (request, socket, head) => {
+  try {
+    const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws') {
+      const origin = request.headers.origin;
+      if (origin && !isOriginAllowed(origin, request.headers.host)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  } catch {
+    // Ignore malformed upgrade URLs; let other listeners handle non-/ws upgrades
+  }
+});
 
 wss.on('connection', (ws: WebSocket) => {
   let currentPlayerId: string | null = null;
@@ -329,7 +652,7 @@ wss.on('connection', (ws: WebSocket) => {
               roomName: config.roomName || `Phòng luyện thi #${code}`,
               isPrivate: Boolean(config.isPrivate),
               pinCode: config.pinCode || '',
-              maxPlayers: config.maxPlayers || 6,
+              maxPlayers: clampMaxPlayers(config.maxPlayers),
               timeLimitMinutes: config.timeLimitMinutes ?? 15,
               questionCount: config.questionCount || 10,
               questionTypes: config.questionTypes || ['multiple_choice', 'essay', 'true_false', 'cloze'],
@@ -347,6 +670,7 @@ wss.on('connection', (ws: WebSocket) => {
                 isReady: true,
                 progress: 0,
                 totalQuestions: config.questionCount || 10,
+                disconnected: false,
                 submitted: false,
                 totalScore: 0,
                 answers: {},
@@ -367,9 +691,7 @@ wss.on('connection', (ws: WebSocket) => {
 
         case 'join_room': {
           const { player, roomCode, pin } = payload;
-          const room = Object.values(rooms).find(
-            (r) => r.code.toUpperCase() === roomCode.trim().toUpperCase()
-          );
+          const room = findRoomByCode(roomCode);
 
           if (!room) {
             ws.send(JSON.stringify({ type: 'error', message: 'Không tìm thấy phòng với mã này.' }));
@@ -397,6 +719,7 @@ wss.on('connection', (ws: WebSocket) => {
             isReady: false,
             progress: 0,
             totalQuestions: room.config.questionCount,
+            disconnected: false,
             submitted: false,
             totalScore: 0,
             answers: {},
@@ -420,6 +743,60 @@ wss.on('connection', (ws: WebSocket) => {
             type: 'room_updated',
             room,
           });
+          break;
+        }
+
+        case 'update_max_players': {
+          if (!currentRoomId || !currentPlayerId) return;
+          const room = rooms[currentRoomId];
+          if (!room || room.hostId !== currentPlayerId || room.status !== 'waiting') return;
+          const currentCount = Object.keys(room.players).length;
+          room.config.maxPlayers = clampMaxPlayers(payload?.maxPlayers, currentCount);
+          broadcastToRoom(room.id, {
+            type: 'room_updated',
+            room,
+          });
+          break;
+        }
+
+        case 'ping': {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          }
+          break;
+        }
+
+        case 'rejoin_room': {
+          const { roomCode, playerId, answers } = payload || {};
+          const room = findRoomByCode(roomCode);
+          if (!room || !playerId || !room.players[playerId]) {
+            ws.send(
+              JSON.stringify({
+                type: 'rejoin_failed',
+                message: 'Phòng không còn tồn tại hoặc phiên đã hết hạn.',
+              })
+            );
+            return;
+          }
+
+          if (disconnectTimers[playerId]) {
+            clearTimeout(disconnectTimers[playerId]);
+            delete disconnectTimers[playerId];
+          }
+
+          currentRoomId = room.id;
+          currentPlayerId = playerId;
+          playerSockets[playerId] = ws;
+
+          const player = room.players[playerId];
+          player.disconnected = false;
+          if (!player.submitted && answers && typeof answers === 'object') {
+            player.answers = { ...(player.answers || {}), ...sanitizeAnswersMap(answers) };
+            computePlayerProgress(room, player);
+          }
+
+          ws.send(JSON.stringify({ type: 'room_rejoined', room }));
+          broadcastToRoom(room.id, { type: 'room_updated', room });
           break;
         }
 
@@ -456,145 +833,78 @@ wss.on('connection', (ws: WebSocket) => {
         }
 
         case 'update_progress': {
-          if (!currentRoomId || !currentPlayerId) return;
-          const room = rooms[currentRoomId];
-          if (!room || !room.players[currentPlayerId]) return;
+          const { roomCode, playerId, currentAnswer, answers } = payload || {};
+          let room = currentRoomId ? rooms[currentRoomId] : undefined;
+          let activePlayerId = currentPlayerId;
 
-          const { answeredCount, currentAnswer } = payload;
-          room.players[currentPlayerId].progress = answeredCount;
-          if (currentAnswer && currentAnswer.questionId) {
-            room.players[currentPlayerId].answers[currentAnswer.questionId] = currentAnswer;
+          // Recover association seamlessly if socket reconnected mid-exam
+          if ((!room || !activePlayerId) && roomCode && playerId) {
+            const matchedRoom = findRoomByCode(roomCode);
+            if (matchedRoom && matchedRoom.players[playerId]) {
+              room = matchedRoom;
+              activePlayerId = playerId;
+              currentRoomId = matchedRoom.id;
+              currentPlayerId = playerId;
+              playerSockets[playerId] = ws;
+            }
           }
+
+          if (!room || !activePlayerId || !room.players[activePlayerId]) return;
+          const player = room.players[activePlayerId];
+          if (player.submitted) return;
+
+          if (answers && typeof answers === 'object') {
+            player.answers = { ...(player.answers || {}), ...sanitizeAnswersMap(answers) };
+          }
+          if (
+            currentAnswer &&
+            typeof currentAnswer === 'object' &&
+            typeof currentAnswer.questionId === 'string' &&
+            currentAnswer.questionId !== '__proto__' &&
+            currentAnswer.questionId !== 'constructor' &&
+            currentAnswer.questionId !== 'prototype'
+          ) {
+            player.answers[currentAnswer.questionId] = currentAnswer;
+          }
+
+          const stats = computePlayerProgress(room, player);
 
           broadcastToRoom(room.id, {
             type: 'peer_progress_updated',
-            playerId: currentPlayerId,
-            progress: answeredCount,
-            total: room.questions.length,
+            playerId: activePlayerId,
+            progress: stats.answeredCount,
+            total: stats.totalQuestions,
           });
           break;
         }
 
         case 'submit_exam': {
-          if (!currentRoomId || !currentPlayerId) return;
-          const room = rooms[currentRoomId];
-          if (!room || !room.players[currentPlayerId]) return;
+          const { roomCode, playerId, answers } = payload || {};
+          let room = currentRoomId ? rooms[currentRoomId] : undefined;
+          let activePlayerId = currentPlayerId;
 
-          const { answers } = payload;
-          const player = room.players[currentPlayerId];
-          player.submitted = true;
-          player.submittedAt = Date.now();
-          player.answers = answers || {};
-
-          // Auto-calculate objective scores (multiple_choice, cloze, true_false)
-          let autoScore = 0;
-          let maxObjectiveScore = 0;
-
-          room.questions.forEach((q) => {
-            const ans = player.answers[q.id];
-            if (!ans) return;
-
-            if (q.type === 'multiple_choice') {
-              maxObjectiveScore += 1;
-              if (ans.selectedOption === q.correctOptionIndex) {
-                ans.isCorrect = true;
-                ans.score = 1;
-                autoScore += 1;
-              } else {
-                ans.isCorrect = false;
-                ans.score = 0;
-              }
-            } else if (q.type === 'true_false') {
-              maxObjectiveScore += 1;
-              if (ans.selectedBool === q.correctBool) {
-                ans.isCorrect = true;
-                ans.score = 1;
-                autoScore += 1;
-              } else {
-                ans.isCorrect = false;
-                ans.score = 0;
-              }
-            } else if (q.type === 'cloze') {
-              maxObjectiveScore += 1;
-              const blanks = q.clozeBlanks || [];
-              let correctBlanks = 0;
-              blanks.forEach((b) => {
-                const userVal = (ans.clozeAnswers?.[b.id] || '').trim().toLowerCase();
-                const validList = [b.answer, ...(b.acceptableAnswers || [])].map((v) =>
-                  v.trim().toLowerCase()
-                );
-                if (validList.includes(userVal)) {
-                  correctBlanks++;
-                }
-              });
-              const blankRatio = blanks.length > 0 ? correctBlanks / blanks.length : 0;
-              ans.score = blankRatio;
-              ans.isCorrect = blankRatio >= 0.8;
-              autoScore += blankRatio;
+          if ((!room || !activePlayerId) && roomCode && playerId) {
+            const matchedRoom = findRoomByCode(roomCode);
+            if (matchedRoom && matchedRoom.players[playerId]) {
+              room = matchedRoom;
+              activePlayerId = playerId;
+              currentRoomId = matchedRoom.id;
+              currentPlayerId = playerId;
+              playerSockets[playerId] = ws;
             }
-          });
-
-          player.totalScore = Math.round(autoScore * 10) / 10;
-
-          broadcastToRoom(room.id, {
-            type: 'player_submitted',
-            playerId: currentPlayerId,
-            room,
-          });
-
-          // Check if all players have submitted
-          const allSubmitted = Object.values(room.players).every((p) => p.submitted);
-          if (allSubmitted && room.status === 'in_exam') {
-            room.status = 'grading';
-            broadcastToRoom(room.id, {
-              type: 'grading_started',
-              room,
-            });
-
-            // Asynchronous Gemini evaluation queue for all essay answers
-            (async () => {
-              const essayQuestions = room.questions.filter((q) => q.type === 'essay');
-
-              if (essayQuestions.length > 0) {
-                for (const playerItem of Object.values(room.players)) {
-                  for (const q of essayQuestions) {
-                    const ans = playerItem.answers[q.id];
-                    const essayText = ans?.essayText || '';
-                    if (essayText.trim()) {
-                      const evalResult = await gradeEssayWithGemini(
-                        q.title,
-                        q.content,
-                        q.modelAnswer || '',
-                        q.legalGround || '',
-                        essayText
-                      );
-                      if (ans) {
-                        ans.geminiReview = evalResult;
-                        ans.score = evalResult.score;
-                        playerItem.totalScore =
-                          Math.round((playerItem.totalScore + evalResult.score / 2) * 10) / 10;
-                      }
-                    } else if (ans) {
-                      ans.geminiReview = {
-                        score: 0,
-                        legal_basis_evaluation: 'Thí sinh chưa nhập nội dung tự luận.',
-                        argument_evaluation: 'Không có lập luận.',
-                        feedback: 'Chưa hoàn thành câu hỏi tự luận.',
-                        suggested_answer: q.modelAnswer || '',
-                      };
-                      ans.score = 0;
-                    }
-                  }
-                }
-              }
-
-              room.status = 'review';
-              broadcastToRoom(room.id, {
-                type: 'exam_finished',
-                room,
-              });
-            })();
           }
+
+          if (!room || !activePlayerId || !room.players[activePlayerId]) {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                message: 'Không tìm thấy phiên thi để nộp bài. Vui lòng thử lại.',
+              })
+            );
+            return;
+          }
+
+          submitPlayerExam(room, activePlayerId, answers);
           break;
         }
 
@@ -606,9 +916,14 @@ wss.on('connection', (ws: WebSocket) => {
 
           const { newConfig } = payload || {};
           if (newConfig) {
+            const currentCount = Object.keys(room.players).length;
             room.config = {
               ...room.config,
               ...newConfig,
+              maxPlayers:
+                newConfig.maxPlayers !== undefined
+                  ? clampMaxPlayers(newConfig.maxPlayers, currentCount)
+                  : clampMaxPlayers(room.config.maxPlayers, currentCount),
             };
           }
 
@@ -624,6 +939,7 @@ wss.on('connection', (ws: WebSocket) => {
             p.submitted = false;
             p.submittedAt = undefined;
             p.totalScore = 0;
+            p.totalQuestions = room.config.questionCount;
             p.answers = {};
             // Host is auto-ready, others can click ready
             p.isReady = p.id === room.hostId;
@@ -639,25 +955,31 @@ wss.on('connection', (ws: WebSocket) => {
 
         case 'leave_room': {
           if (!currentRoomId || !currentPlayerId) return;
-          const room = rooms[currentRoomId];
+          const leavingPlayerId = currentPlayerId;
+          const leavingRoomId = currentRoomId;
+          if (disconnectTimers[leavingPlayerId]) {
+            clearTimeout(disconnectTimers[leavingPlayerId]);
+            delete disconnectTimers[leavingPlayerId];
+          }
+          const room = rooms[leavingRoomId];
           if (room) {
-            delete room.players[currentPlayerId];
-            delete playerSockets[currentPlayerId];
+            delete room.players[leavingPlayerId];
+            delete playerSockets[leavingPlayerId];
 
             if (Object.keys(room.players).length === 0) {
-              delete rooms[currentRoomId];
+              delete rooms[leavingRoomId];
             } else {
-              // If host left, assign new host
-              if (room.hostId === currentPlayerId) {
+              if (room.hostId === leavingPlayerId) {
                 const remainingPlayerIds = Object.keys(room.players);
                 room.hostId = remainingPlayerIds[0];
                 room.players[room.hostId].isHost = true;
               }
               broadcastToRoom(room.id, {
                 type: 'player_left',
-                leftPlayerId: currentPlayerId,
+                leftPlayerId: leavingPlayerId,
                 room,
               });
+              finalizeRoomIfAllSubmitted(room);
             }
           }
           currentRoomId = null;
@@ -674,49 +996,150 @@ wss.on('connection', (ws: WebSocket) => {
   });
 
   ws.on('close', () => {
-    if (currentPlayerId && currentRoomId) {
-      const room = rooms[currentRoomId];
-      if (room && room.players[currentPlayerId]) {
-        delete room.players[currentPlayerId];
-        delete playerSockets[currentPlayerId];
-        if (Object.keys(room.players).length === 0) {
-          delete rooms[currentRoomId];
-        } else {
-          if (room.hostId === currentPlayerId) {
-            const nextHostId = Object.keys(room.players)[0];
-            room.hostId = nextHostId;
-            room.players[nextHostId].isHost = true;
-          }
-          broadcastToRoom(room.id, {
-            type: 'player_left',
-            leftPlayerId: currentPlayerId,
-            room,
-          });
-        }
-      }
+    if (!currentPlayerId || !currentRoomId) return;
+    const closedPlayerId = currentPlayerId;
+    const closedRoomId = currentRoomId;
+
+    // Ignore close events from stale sockets that have already been replaced by a reconnect
+    if (playerSockets[closedPlayerId] !== ws) return;
+
+    const room = rooms[closedRoomId];
+    if (!room || !room.players[closedPlayerId]) return;
+
+    room.players[closedPlayerId].disconnected = true;
+    broadcastToRoom(room.id, { type: 'room_updated', room });
+
+    const graceMs = room.status === 'waiting' ? 4000 : 20000;
+    if (disconnectTimers[closedPlayerId]) {
+      clearTimeout(disconnectTimers[closedPlayerId]);
     }
+
+    disconnectTimers[closedPlayerId] = setTimeout(() => {
+      delete disconnectTimers[closedPlayerId];
+      // Verify the player did not reconnect in the meantime
+      if (playerSockets[closedPlayerId] !== ws) return;
+      const liveRoom = rooms[closedRoomId];
+      if (!liveRoom || !liveRoom.players[closedPlayerId]) return;
+
+      delete liveRoom.players[closedPlayerId];
+      delete playerSockets[closedPlayerId];
+
+      if (Object.keys(liveRoom.players).length === 0) {
+        delete rooms[closedRoomId];
+      } else {
+        if (liveRoom.hostId === closedPlayerId) {
+          const nextHostId = Object.keys(liveRoom.players)[0];
+          liveRoom.hostId = nextHostId;
+          liveRoom.players[nextHostId].isHost = true;
+        }
+        broadcastToRoom(liveRoom.id, {
+          type: 'player_left',
+          leftPlayerId: closedPlayerId,
+          room: liveRoom,
+        });
+        finalizeRoomIfAllSubmitted(liveRoom);
+      }
+    }, graceMs);
   });
 });
 
 // Production vs Development Vite middleware
 async function setupServer() {
-  const distDir = fs.existsSync(path.resolve(__dirname, 'index.html'))
-    ? __dirname
-    : path.resolve(process.cwd(), 'dist');
-
+  const isBundledDist = path.basename(__dirname) === 'dist';
+  const distDir = isBundledDist ? __dirname : path.resolve(process.cwd(), 'dist');
+  const hasStaticIndex = fs.existsSync(path.resolve(distDir, 'index.html'));
+  const isApiOnly = process.env.API_ONLY === 'true';
   const isProduction =
     process.env.NODE_ENV === 'production' ||
-    (fs.existsSync(path.resolve(distDir, 'index.html')) && process.env.NODE_ENV !== 'development');
+    isApiOnly ||
+    (isBundledDist && hasStaticIndex);
 
-  if (isProduction) {
+  if (isApiOnly || (isProduction && !hasStaticIndex)) {
+    app.get('/', (_req, res) => {
+      res.json({
+        status: 'ok',
+        service: 'ftu-study-api',
+        endpoints: ['/health', '/api/public-rooms', '/api/grade-essay', '/ws'],
+      });
+    });
+  } else if (isProduction) {
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
+    const isHmrDisabled = process.env.DISABLE_HMR === 'true';
+
+    if (isHmrDisabled) {
+      const NO_WS_VITE_CLIENT = `
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    document.head.appendChild(style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]').forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return pathname + "?" + queryToInject + (search ? "&" + search.slice(1) : "") + (hash || "");
+}
+export class ErrorOverlay extends HTMLElement {}
+`;
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(NO_WS_VITE_CLIENT);
+      });
+    }
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: isHmrDisabled ? false : { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

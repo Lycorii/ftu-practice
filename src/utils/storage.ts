@@ -14,18 +14,80 @@ export interface SavedQuestionState {
   updatedAt: number;
 }
 
+export type StudyProgressSource = 'question' | 'book' | 'flashcard';
+
+export interface CompletedItemRecord {
+  score: number;
+  lastAttemptAt: number;
+  isCorrect: boolean;
+  source?: StudyProgressSource;
+}
+
 export interface UserStudyData {
-  bookmarks: string[]; // Question IDs or blank keys
-  completedQuestions: Record<string, {
-    score: number;
-    lastAttemptAt: number;
-    isCorrect: boolean;
-  }>;
+  bookmarks: string[]; // Question IDs, book oral IDs, or flashcard IDs
+  completedQuestions: Record<string, CompletedItemRecord>;
   wrongQuestionIds: string[];
   questionStates?: Record<string, SavedQuestionState>;
   userProfile: {
     name: string;
     avatar: string;
+  };
+}
+
+export function recordStudyItemProgress(
+  prev: UserStudyData,
+  itemId: string,
+  status: 'auto' | 'mastered' | 'review',
+  source: StudyProgressSource
+): UserStudyData {
+  const existing = prev.completedQuestions[itemId];
+  const now = Date.now();
+
+  if (status === 'auto') {
+    // Preserve explicit "review needed" flag if user manually flagged this item
+    if (existing && !existing.isCorrect) {
+      if (now - existing.lastAttemptAt < 15000) return prev;
+      return {
+        ...prev,
+        completedQuestions: {
+          ...prev.completedQuestions,
+          [itemId]: {
+            ...existing,
+            lastAttemptAt: now,
+            source: existing.source ?? source,
+          },
+        },
+      };
+    }
+    if (existing && existing.isCorrect && now - existing.lastAttemptAt < 15000) {
+      return prev;
+    }
+    return {
+      ...prev,
+      completedQuestions: {
+        ...prev.completedQuestions,
+        [itemId]: {
+          score: 10,
+          lastAttemptAt: now,
+          isCorrect: true,
+          source,
+        },
+      },
+    };
+  }
+
+  const isCorrect = status === 'mastered';
+  return {
+    ...prev,
+    completedQuestions: {
+      ...prev.completedQuestions,
+      [itemId]: {
+        score: isCorrect ? 10 : 0,
+        lastAttemptAt: now,
+        isCorrect,
+        source,
+      },
+    },
   };
 }
 

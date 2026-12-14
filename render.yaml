@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: ftu-study-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: API_ONLY
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        value: https://merz26.github.io
+      - key: GEMINI_API_KEY
+        sync: false

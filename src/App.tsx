@@ -70,7 +70,7 @@ export default function App() {
   const [activeSubject, setActiveSubject] = useState<SubjectId>(initialNav.subject);
   const [activeTab, setActiveTab] = useState<'study' | 'exam' | 'multiplayer' | 'review'>(initialNav.tab);
   const [initialRoomCode, setInitialRoomCode] = useState<string | null>(initialNav.roomCode);
-  const [reviewSubTab, setReviewSubTab] = useState<'duration' | 'cases' | 'flashcards' | 'progress'>('cases');
+  const [reviewSubTab, setReviewSubTab] = useState<'duration' | 'cases' | 'flashcards' | 'studybook' | 'progress'>('cases');
   const [studyData, setStudyData] = useState<UserStudyData>(() => getInitialStudyData(initialNav.subject));
   const [settings, setSettings] = useState<AppSettings>(getAppSettings);
   const [shortcutConfig, setShortcutConfig] = useState<ShortcutConfig>(() => loadShortcutConfig());
@@ -242,6 +242,10 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             shortcutConfig={shortcutConfig}
             isModalOpen={isAnyModalOpen}
+            onOpenStudyBook={() => {
+              setReviewSubTab('studybook');
+              handleTabChange('review');
+            }}
           />
         )}
 
@@ -273,6 +277,7 @@ export default function App() {
             subTab={reviewSubTab}
             setSubTab={setReviewSubTab}
             activeSubject={activeSubject}
+            isModalOpen={isAnyModalOpen}
           />
         )}
       </main>

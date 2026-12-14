@@ -46,6 +46,7 @@
     color: var(--ink-primary);
     font-family: var(--font-body);
     font-size: 16px;
+    scrollbar-gutter: stable;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -124,6 +125,81 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* 3D Flashcard & 3D Study Book Hardware-Accelerated Utilities */
+.scene-3d {
+  perspective: 1600px;
+  perspective-origin: 50% 48%;
+}
+
+.scene-book-3d {
+  perspective: 1450px;
+  perspective-origin: 50% 42%;
+}
+
+@media (max-width: 899px) {
+  .scene-book-3d {
+    perspective: 1150px;
+    perspective-origin: 42% 44%;
+  }
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.flashcard-inner {
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.flashcard-inner[data-flipped='true'] {
+  transform: rotateY(180deg);
+}
+
+.flashcard-face-back {
+  transform: rotateY(180deg);
+}
+
+.book-paper-left {
+  background: linear-gradient(
+    90deg,
+    #f8f6ef 0%,
+    #fcfbf7 8%,
+    #fdfcf9 76%,
+    #f6f3ea 92%,
+    #ebe6da 100%
+  );
+}
+
+.book-paper-right {
+  background: linear-gradient(
+    270deg,
+    #f8f6ef 0%,
+    #fcfbf7 8%,
+    #fdfcf9 76%,
+    #f6f3ea 92%,
+    #ebe6da 100%
+  );
+}
+
+.book-paper-single {
+  background: linear-gradient(
+    90deg,
+    #ebe6da 0%,
+    #f6f3ea 6%,
+    #fdfcf9 16%,
+    #fcfbf7 92%,
+    #f8f6ef 100%
+  );
 }
 
 @media (prefers-reduced-motion: reduce) {
