@@ -13,14 +13,17 @@ import {
   XCircle,
   SlidersHorizontal,
   Loader2,
+  BookOpen,
 } from 'lucide-react';
 import { CHAPTERS, QUESTIONS } from '../../data/ipLawData';
 import { IMK_CHAPTERS, IMK_QUESTIONS } from '../../data/imkData';
 import { TMA301_CHAPTERS, TMA301_QUESTIONS } from '../../data/tma301Data';
 import { GDTMQT_CHAPTERS, GDTMQT_QUESTIONS } from '../../data/gdtmqtData';
+import { GDTMQT_THEORY_LIST } from '../../data/gdtmqtTheory';
+import { TheoryView } from './TheoryView';
 import { Question, QuestionType, ChapterId, GeminiEvaluation, SubjectId } from '../../types';
 import { UserStudyData, SavedQuestionState } from '../../utils/storage';
-import { randomizeQuestions, isContentDuplicatedInTitle, stripQuestionNumberPrefix } from '../../utils/questionUtils';
+import { randomizeQuestions, isContentDuplicatedInTitle } from '../../utils/questionUtils';
 import { AppSettings, DEFAULT_APP_SETTINGS } from '../../utils/settingsStorage';
 import {
   DEFAULT_SHORTCUT_CONFIG,
@@ -67,6 +70,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
       : QUESTIONS;
 
   const [selectedChapter, setSelectedChapter] = useState<ChapterId | 'all'>('all');
+  const [workspaceTab, setWorkspaceTab] = useState<'practice' | 'theory'>('practice');
   const [datasetFilter, setDatasetFilter] = useState<'all' | 'google-docs' | 'bank_b' | 'core'>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'easy' | 'medium' | 'hard'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -129,6 +133,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     });
     setSelectedChapters(currentChapters.map((c) => c.id));
     setSelectedChapter('all');
+    setWorkspaceTab('practice');
     setDatasetFilter('all');
     setDifficultyFilter('all');
     setSearchQuery('');
@@ -169,6 +174,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     });
     setExpandedChapters(exp);
     setSelectedChapter('all');
+    setWorkspaceTab('practice');
     setDatasetFilter('all');
     setDifficultyFilter('all');
 
@@ -596,7 +602,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          questionTitle: stripQuestionNumberPrefix(activeQuestion.title),
+          questionTitle: activeQuestion.title,
           questionPrompt: activeQuestion.content,
           modelAnswer: activeQuestion.modelAnswer || '',
           legalGround: activeQuestion.legalGround || '',
@@ -1435,7 +1441,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <div className="type-sm truncate leading-snug">{stripQuestionNumberPrefix(q.title)}</div>
+                                  <div className="type-sm truncate leading-snug">{q.title}</div>
                                   <div className="type-sm text-[var(--ink-muted)] font-normal truncate opacity-85">
                                     {typeLabels[q.type]}
                                   </div>
@@ -1473,10 +1479,13 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={settings.displayMode === 'single'}
-                  onClick={() => onUpdateSettings?.({ ...settings, displayMode: 'single' })}
+                  aria-checked={workspaceTab === 'practice' && settings.displayMode === 'single'}
+                  onClick={() => {
+                    setWorkspaceTab('practice');
+                    onUpdateSettings?.({ ...settings, displayMode: 'single' });
+                  }}
                   className={`px-3 py-1.5 rounded-lg type-sm font-semibold whitespace-nowrap transition-colors duration-150 ease-out ${
-                    settings.displayMode === 'single'
+                    workspaceTab === 'practice' && settings.displayMode === 'single'
                       ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                   }`}
@@ -1486,75 +1495,107 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={settings.displayMode === 'continuous'}
-                  onClick={() => onUpdateSettings?.({ ...settings, displayMode: 'continuous' })}
+                  aria-checked={workspaceTab === 'practice' && settings.displayMode === 'continuous'}
+                  onClick={() => {
+                    setWorkspaceTab('practice');
+                    onUpdateSettings?.({ ...settings, displayMode: 'continuous' });
+                  }}
                   className={`px-3 py-1.5 rounded-lg type-sm font-semibold whitespace-nowrap transition-colors duration-150 ease-out ${
-                    settings.displayMode === 'continuous'
+                    workspaceTab === 'practice' && settings.displayMode === 'continuous'
                       ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   Cuộn liên tục
                 </button>
+                {activeSubject === 'gdtmqt' && (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={workspaceTab === 'theory'}
+                    onClick={() => setWorkspaceTab('theory')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg type-sm font-semibold whitespace-nowrap transition-colors duration-150 ease-out ${
+                      workspaceTab === 'theory'
+                        ? 'bg-[var(--surface-primary)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Lý thuyết</span>
+                  </button>
+                )}
               </div>
 
-              {/* Center Pagination or Loaded Count */}
-              {settings.displayMode === 'single' ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (currentIndex > 0) {
-                        handleSelectQuestion(filteredQuestions[currentIndex - 1].id);
-                      }
-                    }}
-                    disabled={currentIndex <= 0}
-                    aria-label="Câu trước"
-                    className="w-9 h-9 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] flex items-center justify-center text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
+              {workspaceTab === 'practice' && (
+                <>
+                  {/* Center Pagination or Loaded Count */}
+                  {settings.displayMode === 'single' ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (currentIndex > 0) {
+                            handleSelectQuestion(filteredQuestions[currentIndex - 1].id);
+                          }
+                        }}
+                        disabled={currentIndex <= 0}
+                        aria-label="Câu trước"
+                        className="w-9 h-9 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] flex items-center justify-center text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
 
-                  <span className="type-sm font-semibold text-[var(--ink-primary)] px-2 tabular-nums">
-                    {filteredQuestions.length > 0 ? `${currentIndex + 1} / ${filteredQuestions.length}` : '0 / 0'}
-                  </span>
+                      <span className="type-sm font-semibold text-[var(--ink-primary)] px-2 tabular-nums">
+                        {filteredQuestions.length > 0 ? `${currentIndex + 1} / ${filteredQuestions.length}` : '0 / 0'}
+                      </span>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (currentIndex < filteredQuestions.length - 1) {
-                        handleSelectQuestion(filteredQuestions[currentIndex + 1].id);
-                      }
-                    }}
-                    disabled={currentIndex >= filteredQuestions.length - 1}
-                    aria-label="Câu tiếp theo"
-                    className="w-9 h-9 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] flex items-center justify-center text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              ) : (
-                <div className="type-sm text-[var(--ink-muted)] tabular-nums">
-                  Đang hiển thị {Math.min(filteredQuestions.length, visibleQuestions.length)} / {filteredQuestions.length} câu
-                </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (currentIndex < filteredQuestions.length - 1) {
+                            handleSelectQuestion(filteredQuestions[currentIndex + 1].id);
+                          }
+                        }}
+                        disabled={currentIndex >= filteredQuestions.length - 1}
+                        aria-label="Câu tiếp theo"
+                        className="w-9 h-9 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-primary)] hover:bg-[var(--surface-subtle)] flex items-center justify-center text-[var(--ink-primary)] disabled:opacity-40 transition-colors duration-150 ease-out"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="type-sm text-[var(--ink-muted)] tabular-nums">
+                      Đang hiển thị {Math.min(filteredQuestions.length, visibleQuestions.length)} / {filteredQuestions.length} câu
+                    </div>
+                  )}
+
+                  {/* Unboxed Plain Metadata (Zero Pill Clutter) */}
+                  <div className="type-sm text-[var(--ink-muted)] tabular-nums">
+                    {typeLabels[activeQuestion.type]} · {getDifficultyLabel(activeQuestion.difficulty)} · Bài{' '}
+                    {currentChapterQuestionIndex}/{chapterQuestions.length}
+                  </div>
+                </>
               )}
-
-              {/* Unboxed Plain Metadata (Zero Pill Clutter) */}
-              <div className="type-sm text-[var(--ink-muted)] tabular-nums">
-                {typeLabels[activeQuestion.type]} · {getDifficultyLabel(activeQuestion.difficulty)} · Bài{' '}
-                {currentChapterQuestionIndex}/{chapterQuestions.length}
-              </div>
             </div>
 
-            {/* ================= SINGLE QUESTION MODE ================= */}
-            {settings.displayMode === 'single' ? (
+            {/* ================= THEORY OR PRACTICE WORKSPACE ================= */}
+            {activeSubject === 'gdtmqt' && workspaceTab === 'theory' ? (
+              <TheoryView
+                chapters={GDTMQT_THEORY_LIST}
+                onJumpToChapterPractice={(chapterId) => {
+                  setSelectedChapters([chapterId as ChapterId]);
+                  setSelectedChapter(chapterId as ChapterId);
+                  setWorkspaceTab('practice');
+                }}
+              />
+            ) : settings.displayMode === 'single' ? (
               <>
                 <article className="bg-[var(--surface-primary)] border border-[var(--border-hairline)] rounded-2xl p-6 sm:p-9 space-y-6">
                   {/* Question Header: Direct H1 + Unboxed Metadata + Subtle Actions */}
                   <header className="flex items-start justify-between gap-4 pb-5 border-b border-[var(--border-hairline)]">
                     <div className="space-y-2 min-w-0 max-w-[65ch]">
                       <h1 className="type-page-title text-[var(--ink-primary)] whitespace-pre-line">
-                        {stripQuestionNumberPrefix(activeQuestion.title)}
+                        {activeQuestion.title}
                       </h1>
                       <p className="type-sm text-[var(--ink-muted)]">
                         {activeQuestion.lawReference}
@@ -2053,7 +2094,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                         <div className="space-y-1 min-w-0 max-w-[65ch]">
                           <h2 className="type-heading text-[var(--ink-primary)] whitespace-pre-line">
                             <span className="text-[var(--ink-muted)] tabular-nums mr-2">{vIdx + 1}.</span>
-                            {stripQuestionNumberPrefix(q.title)}
+                            {q.title}
                           </h2>
                           <p className="type-sm text-[var(--ink-muted)]">
                             {typeLabels[q.type]} · {q.lawReference}
